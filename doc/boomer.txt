@@ -400,6 +400,7 @@ The ACP profiles (`protocol = 'acp'`):
   kiro          `kiro-cli acp`                Kiro CLI
   opencode      `opencode acp`                OpenCode
   qwen          `qwen --acp`                  Qwen Code
+  rovo          `rovo acp`                    Rovo CLI (beta)
   vibe          `vibe-acp`                    Mistral Vibe
 
 The `/agent` picker and completion list the profiles whose executable is

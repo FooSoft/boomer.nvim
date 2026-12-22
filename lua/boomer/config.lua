@@ -22,7 +22,7 @@ local M = {}
 -- Adapter module of each protocol.
 M.protocols = { codex = 'boomer.codex', acp = 'boomer.acp' }
 
--- ACP commands follow the ACP registry (agentclientprotocol.com/registry).
+-- ACP commands follow the ACP registry (agentclientprotocol.com/registry) where listed.
 local builtin = {
     codex = { protocol = 'codex', command = 'codex', args = {} },
     copilot = { protocol = 'acp', command = 'copilot', args = { '--acp', '--stdio' } },
@@ -36,6 +36,7 @@ local builtin = {
     kiro = { protocol = 'acp', command = 'kiro-cli', args = { 'acp' } },
     opencode = { protocol = 'acp', command = 'opencode', args = { 'acp' } },
     qwen = { protocol = 'acp', command = 'qwen', args = { '--acp' } },
+    rovo = { protocol = 'acp', command = 'rovo', args = { 'acp' } },
     vibe = { protocol = 'acp', command = 'vibe-acp', args = {} },
 }
 
