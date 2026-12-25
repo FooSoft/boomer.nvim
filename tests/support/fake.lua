@@ -16,13 +16,10 @@ input:open(0)
 output:open(1)
 local vars, inbox, index, waiting, finished, alive = {}, {}, 1, false, false, true
 
+-- Timers and input can both end the scenario. Neovim 0.13 forbids os.exit
+-- in fast callbacks, so run both on the main loop.
 local function timer(ms, fn)
-    local t = uv.new_timer()
-    t:start(ms, 0, function()
-        t:close()
-        fn()
-    end)
-    return t
+    return vim.defer_fn(fn, ms)
 end
 
 -- stderr ends up in the plugin's exit error, so failures show in the transcript.
@@ -152,7 +149,7 @@ local function advance()
 end
 
 local buffer = ''
-input:read_start(function(err, data)
+local function read(err, data)
     if err then
         die(err)
     elseif not data then
@@ -188,7 +185,8 @@ input:read_start(function(err, data)
     if not ok then
         die(e)
     end
-end)
+end
+input:read_start(vim.schedule_wrap(read))
 timer(scenario.timeout_ms or 10000, function()
     die('scenario deadline exceeded')
 end)

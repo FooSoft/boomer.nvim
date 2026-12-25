@@ -456,21 +456,29 @@ test('status rendering', function()
 end)
 
 test('health', function()
+    local function report()
+        vim.cmd('checkhealth boomer')
+        local buf = api.nvim_get_current_buf()
+        -- Neovim 0.13 fills the report asynchronously and sets its filetype last.
+        await(function()
+            return vim.bo[buf].filetype == 'checkhealth'
+        end, 'health report')
+        return text(buf)
+    end
+
     local agents = vim.tbl_extend('force', absent, {
         codex = { command = '/missing-boomer-a' },
         copilot = { command = fake },
     })
     boomer.setup({ agents = agents })
-    vim.cmd('checkhealth boomer')
-    local out = text(api.nvim_get_current_buf())
+    local out = report()
     assert(out:find('codex (codex: /missing-boomer-a): executable not found', 1, true), out)
     assert(not out:find('[default]', 1, true) and not out:find('No agent is installed'), out)
     vim.cmd('bwipeout!')
     -- The agent set by the `agent` option is required, and one agent is.
     agents.copilot = { command = '/missing-boomer-b' }
     boomer.setup({ agent = 'codex', agents = agents })
-    vim.cmd('checkhealth boomer')
-    out = text(api.nvim_get_current_buf())
+    out = report()
     assert(
         out:find('codex (codex: /missing-boomer-a) [default]: executable not found', 1, true),
         out
