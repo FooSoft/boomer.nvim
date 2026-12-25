@@ -123,6 +123,7 @@ Each agent profile names a protocol and the process that speaks it. Built-in pro
 | `kiro`     | `kiro-cli acp`                | Kiro CLI                   |
 | `opencode` | `opencode acp`                | OpenCode                   |
 | `qwen`     | `qwen --acp`                  | Qwen Code                  |
+| `rovo`     | `rovo acp`                    | Rovo CLI (beta)            |
 | `vibe`     | `vibe-acp`                    | Mistral Vibe               |
 
 ## Commands
