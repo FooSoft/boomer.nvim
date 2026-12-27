@@ -886,20 +886,21 @@ test('registers insert at the cursor', function()
 end)
 
 test('gutter signs', function()
-    -- Each message's rows, and the draft's, show its role's sign; system lines none.
+    -- Each message's rows, and the draft's, show its role's sign; system lines
+    -- none, nor the blank lines a message ends with.
     local view = new_view()
     local buf = view.buf
     view:open()
     assert(vim.wo.signcolumn == 'no' and vim.wo.statuscolumn ~= '', vim.wo.statuscolumn)
     view:message('user', 'hello\nworld', 'u1')
     view:message('agent', 'Hi', 'a1')
-    view:message('agent', ' there\nsecond\n', 'a1')
+    view:message('agent', ' there\n\nsecond\n\n', 'a1')
     view:write('[Tool: ls]')
     view:message('agent', 'done', 'a2')
     view:set_draft('draft\nmore')
     assert(
         text(buf)
-            == 'Prompt: hello\nworld\n\nAgent:\nHi there\nsecond\n\n[Tool: ls]\n\n'
+            == 'Prompt: hello\nworld\n\nAgent:\nHi there\n\nsecond\n\n[Tool: ls]\n\n'
                 .. 'Agent:\ndone\nPrompt: draft\nmore',
         text(buf)
     )
@@ -912,10 +913,10 @@ test('gutter signs', function()
         end
         return table.concat(out)
     end
-    assert(signs() == 'UU.AAA...AAUU', signs())
+    assert(signs() == 'UU.AAAA...AAUU', signs())
     -- Typing in the draft extends its sign.
     keys('Go<Esc>')
-    assert(signs() == 'UU.AAA...AAUUU', signs())
+    assert(signs() == 'UU.AAAA...AAUUU', signs())
 
     -- The status column draws the sign on every screen row of wrapped lines.
     local win = api.nvim_get_current_win()

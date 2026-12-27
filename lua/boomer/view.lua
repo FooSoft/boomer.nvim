@@ -734,10 +734,12 @@ function View:uncommit(text)
 end
 
 -- Show the role's sign on the rows from `row` to the end of the output,
--- except a trailing empty row; `id` is the extmark to move, if any.
+-- except trailing empty rows; `id` is the extmark to move, if any.
 function View:sign(role, row, id)
-    local end_row, end_col = self:output_end()
-    if end_col == 0 and end_row > row then
+    local end_row = self:output_end()
+    while
+        end_row > row and api.nvim_buf_get_lines(self.buf, end_row, end_row + 1, false)[1] == ''
+    do
         end_row = end_row - 1
     end
     local user = role == 'user'
