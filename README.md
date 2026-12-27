@@ -135,7 +135,10 @@ vim.keymap.set('n', '<Leader>aa', '<Cmd>Boomer<CR>')
 vim.keymap.set('n', '<Leader>am', '<Cmd>Boomer /model<CR>')
 vim.keymap.set('n', '<Leader>ac', '<Cmd>Boomer /cancel<CR>')
 vim.keymap.set('x', '<Leader>a', ':Boomer<CR>')
+vim.keymap.set({ 'n', 'i' }, '<C-\\>', function() require('boomer').toggle() end)
 ```
+
+`require('boomer').toggle()` hides the chat's windows (the session keeps running; a window that is the last one of its tab page shows another buffer instead of closing) or opens the chat when it is hidden.
 
 Each command below can be run as `:Boomer /{command}` with command-line completion, or typed in the prompt as `/command` with <kbd>Ctrl-X</kbd> <kbd>Ctrl-O</kbd> or <kbd>Ctrl-N</kbd> completion; start the draft with `//` to send a literal `/text`. Commands that take an argument open a picker without one, and commands without an argument refuse one. A command that runs is echoed into the chat as typed, such as `/model gpt-5`, followed by its result, such as `[Setting: model = GPT-5]`; `/new`, `/resume` and `/agent` announce theirs in the new chat buffer, such as `[Session: new]` or `[Agent: copilot]`.
 

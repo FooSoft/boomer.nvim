@@ -1131,6 +1131,21 @@ function M.open()
     return (open(M.open))
 end
 
+-- Hide the chat's windows if it is shown (the session keeps running), else
+-- open() it. Returns the chat buffer once shown, nil once hidden.
+---@return integer?
+function M.toggle()
+    local c = chat
+    if not (c and not c.closed and c.view:visible()) then
+        return M.open()
+    end
+    if vim.api.nvim_get_current_buf() == c.view.buf then
+        vim.cmd.stopinsert()
+    end
+    c.view:hide()
+    return nil
+end
+
 -- Settings ----------------------------------------------------------------------
 --
 -- /model, /effort, /mode and /permissions change the setting at once, also

@@ -602,6 +602,10 @@ the command started, or nil after a warning.
   setup({opts})         See |boomer.setup()|.
   open()                Open or focus the chat; returns its buffer (nil while
                         the agent to start is picked, |boomer-start|).
+  toggle()              Hide the chat's windows (the session keeps running)
+                        if it is shown, else open() it. A window that is the
+                        last one of its tab page shows another buffer instead
+                        of closing. Returns the chat buffer once shown.
   run({line})           Run a |:Boomer| line, such as `'/model gpt-5'` or a
                         prompt.
   model([{value}]), effort([{value}]), mode([{value}]),

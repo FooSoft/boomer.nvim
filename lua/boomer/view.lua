@@ -852,4 +852,50 @@ function View:open(here)
     self:set_window_options()
 end
 
+-- A buffer to show in `win` instead of `buf`: its alternate buffer, else the
+-- most recently used listed one, else a new empty buffer.
+local function other_buf(win, buf)
+    local alt = api.nvim_win_call(win, function()
+        return vim.fn.bufnr('#')
+    end)
+    if alt > 0 and alt ~= buf and vim.bo[alt].buflisted then
+        return alt
+    end
+    local infos = vim.fn.getbufinfo({ buflisted = 1 })
+    table.sort(infos, function(a, b)
+        return a.lastused > b.lastused
+    end)
+    for _, info in ipairs(infos) do
+        if info.bufnr ~= buf then
+            return info.bufnr
+        end
+    end
+    return api.nvim_create_buf(true, false)
+end
+
+local function is_float(win)
+    return api.nvim_win_get_config(win).relative ~= ''
+end
+
+-- Hide the chat from every window; the buffer stays loaded. A window that is
+-- the last split of its tab page cannot close (or would close the tab), so it
+-- shows another buffer instead.
+function View:hide()
+    for _, win in ipairs(vim.fn.win_findbuf(self.buf)) do
+        if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == self.buf then
+            local tab = api.nvim_win_get_tabpage(win)
+            local splits = vim.iter(api.nvim_tabpage_list_wins(tab))
+                :filter(function(w)
+                    return not is_float(w)
+                end)
+                :totable()
+            if is_float(win) or #splits > 1 then
+                api.nvim_win_close(win, true)
+            else
+                api.nvim_win_set_buf(win, other_buf(win, self.buf))
+            end
+        end
+    end
+end
+
 return View
