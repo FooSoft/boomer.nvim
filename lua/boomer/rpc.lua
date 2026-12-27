@@ -147,7 +147,11 @@ function Rpc:dispatch(line)
     elseif msg.id ~= nil and self.pending[msg.id] then
         local err = msg.error
         if err ~= nil then
-            err = { message = type(err) == 'table' and tostring(err.message) or tostring(err) }
+            -- `remote`: the agent answered (no timeout or exit).
+            err = {
+                message = type(err) == 'table' and tostring(err.message) or tostring(err),
+                remote = true,
+            }
         end
         self.pending[msg.id](err, type(msg.result) == 'table' and msg.result or {})
     end

@@ -351,7 +351,7 @@ function Acp:steer(text, cb)
             -- has the prompt either way: never send it again.
             cb(nil, true)
         elseif outcome == 'failed' then
-            cb({ message = 'the agent could not take it' })
+            cb({ message = 'the agent could not take it', remote = true })
         else
             cb({ message = 'unexpected answer: ' .. vim.inspect(outcome) })
         end

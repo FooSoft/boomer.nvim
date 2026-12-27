@@ -170,6 +170,12 @@ local function enter(buf)
     keys('A<CR><Esc>')
 end
 
+-- Queue the draft (Normal-mode <S-CR>) rather than steering it.
+local function queue(buf)
+    api.nvim_set_current_win(vim.fn.win_findbuf(buf)[1])
+    keys('<S-CR>')
+end
+
 local function send(buf, s)
     ready(buf)
     type_draft(buf, s or 'hello')
@@ -2583,8 +2589,8 @@ test('prompt queue', function()
         return s
     end
 
-    -- Prompts, user `prompt` commands and committed (<C-j>) drafts submitted
-    -- during a turn are sent in order, one per turn, and shown when sent.
+    -- Prompts and user `prompt` commands queued during a turn are sent in
+    -- order, one per turn, and shown when sent.
     local buf = open(
         scenario(
             steps(base, 1, 7),
@@ -2611,9 +2617,9 @@ test('prompt queue', function()
         return has(buf, 'Agent:\nhello')
     end, 'streamed text')
     type_draft(buf, 'q1')
-    enter(buf)
+    queue(buf)
     type_draft(buf, '/review x')
-    enter(buf)
+    queue(buf)
     assert(draft(buf) == '' and state(buf).queued == 2, draft(buf))
     assert(virtual(buf) == 'Queued: q1\nQueued: /review x', virtual(buf))
     assert(virtual(buf, true):find('Queued: /review x\n$'), 'no blank line above the prompt')
@@ -2627,11 +2633,9 @@ test('prompt queue', function()
     assert(not prompt_hl('hl_group', 'BoomerUserLabel'))
     assert(not has(buf, 'q1'), 'queued prompt shown before it was sent')
     type_draft(buf, 'q3')
-    keys('A<C-j><Esc>')
-    await(function()
-        return state(buf).queued == 3
-    end, 'committed prompt queued; transcript:\n' .. text(buf))
-    assert(not has(buf, 'q3'), 'committed prompt left in the transcript')
+    queue(buf)
+    assert(state(buf).queued == 3, 'not queued')
+    assert(not has(buf, 'q3'), 'queued prompt left in the transcript')
     -- So is the text being typed, through its last line.
     local function draft_hl()
         local row, col = unpack(api.nvim_buf_get_mark(buf, ':'))
@@ -2678,7 +2682,7 @@ test('prompt queue', function()
     send(buf, 'hello')
     for _, s in ipairs({ 'q1', 'q2\nmore' }) do
         type_draft(buf, s)
-        enter(buf)
+        queue(buf)
     end
     assert(virtual(buf) == 'Queued: q1\nQueued: q2 (+1 line)', virtual(buf))
     type_draft(buf, 'typing')
@@ -2698,7 +2702,7 @@ test('prompt queue', function()
     send(buf, 'hello')
     for _, s in ipairs({ 'q1', 'q2' }) do
         type_draft(buf, s)
-        enter(buf)
+        queue(buf)
     end
     assert(state(buf).queued == 2, 'not queued')
     type_draft(buf, '/cancel')
@@ -2731,7 +2735,7 @@ test('prompt queue', function()
     assert(boomer.cancel() and state(buf).queued == nil and draft(buf) == 'early', draft(buf))
     send(buf, 'hello')
     type_draft(buf, 'q1')
-    enter(buf)
+    queue(buf)
     await(function()
         return has(buf, 'Error: boom') and status(buf, 'ready')
     end, 'failed turn')
@@ -2769,13 +2773,12 @@ test('prompt queue', function()
     finish()
 end)
 
-test('send now', function()
-    -- Normal-mode <S-CR> sends the draft ahead of the queue. Codex steers it
-    -- into the running turn (also before the turn's ID is known), shown as
-    -- sent once Codex has taken it; the rest of the queue follows. So does a
-    -- user command's send(). If steering fails, it goes back into the draft
-    -- with a warning. A blank draft steers the next queued prompt, which
-    -- stays first in the queue if the turn ended first.
+test('steering', function()
+    -- During a turn, <CR> steers the draft into it. Codex takes it also before
+    -- the turn's ID is known; it is shown as sent once Codex has taken it.
+    -- <S-CR> queues instead. So does a user command's send(). One Codex
+    -- refuses stays queued, with a warning, as does one that no turn could
+    -- take; both are sent in order, ahead of the prompts queued earlier.
     local base = load('codex-basic')
     local function prompt(text)
         local s = steps(base, 8, 11)
@@ -2808,8 +2811,10 @@ test('send now', function()
     vim.list_extend(s, steps(base, 9, 9))
     vim.list_extend(s, steer('now'))
     vim.list_extend(s, steer('soon', 'cannot steer a compact turn'))
-    vim.list_extend(s, steer('q1', 'no active turn to steer'))
+    vim.list_extend(s, steer('late', 'no active turn to steer'))
     vim.list_extend(s, steps(base, 10, 11))
+    vim.list_extend(s, prompt('soon'))
+    vim.list_extend(s, prompt('late'))
     vim.list_extend(s, prompt('q1'))
     local go = {
         commands = {
@@ -2823,24 +2828,33 @@ test('send now', function()
     local buf = open({ version = 1, profile = 'codex-v2', steps = s }, nil, go)
     send(buf, 'hello')
     type_draft(buf, 'now')
-    keys('<S-CR>')
+    enter(buf)
     assert(status(buf, 'running') and virtual(buf) == 'Queued: now', virtual(buf))
     await(function()
         return has(buf, 'Prompt: hello\n\nPrompt: now') and virtual(buf) == ''
     end, 'steered; transcript:\n' .. text(buf))
     type_draft(buf, 'q1')
-    enter(buf)
+    queue(buf)
+    assert(virtual(buf) == 'Queued: q1' and draft(buf) == '', virtual(buf))
     type_draft(buf, '/go soon')
-    keys('<S-CR>')
+    enter(buf)
     await(function()
-        return warned(buf, 'Could not add the prompt to the running turn: cannot steer')
-    end, 'steering failed; transcript:\n' .. text(buf))
-    assert(virtual(buf) == 'Queued: q1' and draft(buf) == 'soon', virtual(buf))
-    type_draft(buf, '')
-    keys('<S-CR>')
-    turn(buf, 2)
+        return warned(
+            buf,
+            'The agent did not add the prompt to the running turn (cannot steer a compact '
+                .. 'turn); it is sent next'
+        )
+    end, 'steering refused; transcript:\n' .. text(buf))
+    assert(virtual(buf) == 'Queued: soon\nQueued: q1' and draft(buf) == '', virtual(buf))
+    type_draft(buf, 'late')
+    enter(buf)
+    turn(buf, 4)
     assert(
-        has(buf, 'Agent:\nhello\n\n[completed]\n\nPrompt: q1\n\nAgent:\nhello\n\n[completed]'),
+        has(
+            buf,
+            '[completed]\n\nPrompt: soon\n\nAgent:\nhello\n\n[completed]\n\n'
+                .. 'Prompt: late\n\nAgent:\nhello\n\n[completed]\n\nPrompt: q1'
+        ),
         text(buf)
     )
     assert(count(buf, 'Prompt: now') == 1 and not has(buf, '[cancelled]'), text(buf))
@@ -2853,7 +2867,7 @@ test('send now', function()
     buf = open({ version = 1, profile = 'codex-v2', steps = s })
     send(buf, 'hello')
     type_draft(buf, 'now')
-    keys('<S-CR>')
+    enter(buf)
     keys('<C-c>')
     assert(virtual(buf) == '' and draft(buf) == 'now', virtual(buf))
     await(function()
@@ -2862,26 +2876,24 @@ test('send now', function()
     assert(count(buf, 'Prompt: now') == 1, text(buf)) -- the draft
     finish()
 
-    -- While the session starts, it goes ahead of the queue; there is no turn
-    -- to interrupt.
+    -- While the session starts there is no turn to steer: prompts are queued
+    -- in order.
     s = steps(base, 1, 7)
     table.insert(s, 7, { op = 'delay', ms = 100 })
-    vim.list_extend(s, prompt('now'))
     vim.list_extend(s, prompt('q1'))
+    vim.list_extend(s, prompt('now'))
     buf = open({ version = 1, profile = 'codex-v2', steps = s })
     keys('Aq1<CR><Esc>')
     type_draft(buf, 'now')
-    keys('<S-CR>')
+    enter(buf)
     assert(status(buf, 'starting'), 'not starting')
-    assert(virtual(buf) == 'Queued: now\nQueued: q1', virtual(buf))
+    assert(virtual(buf) == 'Queued: q1\nQueued: now', virtual(buf))
     turn(buf, 2)
-    assert(not has(buf, '[cancelled]'), text(buf))
-    assert(has(buf, 'Prompt: now\n\nAgent:\nhello\n\n[completed]\n\nPrompt: q1'), text(buf))
+    assert(has(buf, 'Prompt: q1\n\nAgent:\nhello\n\n[completed]\n\nPrompt: now'), text(buf))
     finish()
 
     -- ACP agents that offer _session/steering are steered likewise; one whose
-    -- turn ended first leaves the prompt to be sent next. Agent commands
-    -- interrupt the turn instead.
+    -- turn ended first is sent next. Agent commands are queued.
     local acp = load('acp-basic')
     local function acp_prompt(text, cancelled)
         local t = steps(acp, 5, 7)
@@ -2939,35 +2951,40 @@ test('send now', function()
     vim.list_extend(a, steps(acp, 6, 6))
     local later = acp_steer('later', { outcome = 'promptRequired', reason = 'noRunningTurn' })
     vim.list_extend(a, { later[1], steps(acp, 7, 7)[1], { op = 'delay', ms = 200 }, later[2] })
-    vim.list_extend(a, acp_prompt('later', true))
+    vim.list_extend(a, acp_prompt('later'))
     vim.list_extend(a, acp_prompt('/permissions allow-all'))
     buf = open({ version = 1, profile = 'acp-v1', steps = a }, 'copilot')
     send(buf, 'hello')
     type_draft(buf, 'now')
-    keys('<S-CR>')
+    enter(buf)
     await(function()
         return has(buf, 'Prompt: hello\n\nPrompt: now\n\nAgent:\nhello')
     end, 'steered; transcript:\n' .. text(buf))
+    type_draft(buf, '/permissions allow-all')
+    enter(buf)
+    assert(virtual(buf) == 'Queued: /permissions allow-all', virtual(buf))
     type_draft(buf, 'later')
-    keys('<S-CR>')
+    enter(buf)
     await(function()
         return has(buf, '[completed]')
     end, 'turn ended')
-    assert(not has(buf, 'Prompt: later') and virtual(buf) == 'Queued: later', text(buf))
-    await(function()
-        return has(buf, '[completed]\n\nPrompt: later\n\nAgent:\nhello')
-    end, 'sent as a prompt; transcript:\n' .. text(buf))
-    type_draft(buf, '/permissions allow-all')
-    keys('<S-CR>')
-    turn(buf, 2)
+    assert(not has(buf, 'Prompt: later'), text(buf))
+    assert(virtual(buf) == 'Queued: later\nQueued: /permissions allow-all', virtual(buf))
+    turn(buf, 3)
     assert(
-        has(buf, '[cancelled]\n\nPrompt: /permissions allow-all\n\nAgent:\nhello\n\n[completed]'),
+        has(
+            buf,
+            '[completed]\n\nPrompt: later\n\nAgent:\nhello\n\n[completed]\n\n'
+                .. 'Prompt: /permissions allow-all\n\nAgent:\nhello\n\n[completed]'
+        ),
         text(buf)
     )
+    assert(not has(buf, '[cancelled]'), text(buf))
     finish()
 
     -- A cancel waits for the agent's answers to the steers in flight: one it
-    -- took is shown as sent, the others go back into the draft in order.
+    -- took is shown as sent, the others go back into the draft in order, also
+    -- one the agent refused.
     local function steer_request(text, id)
         local t = acp_steer(text, {})
         t[1].message.id.capture = id
@@ -2991,12 +3008,10 @@ test('send now', function()
     })
     buf = open({ version = 1, profile = 'acp-v1', steps = a }, 'copilot')
     send(buf, 'hello')
-    type_draft(buf, 'a')
-    keys('<S-CR>')
-    type_draft(buf, 'b')
-    keys('<S-CR>')
-    type_draft(buf, 'c')
-    keys('<S-CR>')
+    for _, t in ipairs({ 'a', 'b', 'c' }) do
+        type_draft(buf, t)
+        enter(buf)
+    end
     keys('<C-c>')
     await(function()
         return has(buf, '[cancelled]') and status(buf, 'ready')
@@ -3007,6 +3022,97 @@ test('send now', function()
     end, 'answers; transcript:\n' .. text(buf))
     assert(has(buf, '[cancelled]\n\nPrompt: a') and count(buf, 'Prompt: b') == 1, text(buf))
     assert(warned(buf, 'Could not add the prompt to the running turn: the agent'), text(buf))
+    finish()
+
+    -- Refused steers keep the order they were sent in, also once some are
+    -- answered: in the queue, and in the draft after a cancel.
+    local refused = { outcome = 'failed' }
+    local note = 'The agent did not add the prompt to the running turn (the agent could not '
+        .. 'take it); it is sent next'
+    a = acp_start(function(r)
+        r._meta = { steering = { supported = true } }
+    end)
+    vim.list_extend(a, steps(acp, 5, 5))
+    vim.list_extend(a, {
+        steer_request('a', 'sa'),
+        steer_request('b', 'sb'),
+        respond(refused, 'sa'),
+        steer_request('c', 'sc'),
+        respond(refused, 'sb'),
+        respond(refused, 'sc'),
+        steps(acp, 7, 7)[1],
+    })
+    vim.list_extend(a, acp_prompt('a'))
+    vim.list_extend(a, acp_prompt('b'))
+    vim.list_extend(a, acp_prompt('c'))
+    buf = open({ version = 1, profile = 'acp-v1', steps = a }, 'copilot')
+    send(buf, 'hello')
+    for _, t in ipairs({ 'a', 'b' }) do
+        type_draft(buf, t)
+        enter(buf)
+    end
+    await(function()
+        return warned(buf, note)
+    end, 'a refused; transcript:\n' .. text(buf))
+    type_draft(buf, 'c')
+    enter(buf)
+    turn(buf, 4)
+    assert(
+        has(
+            buf,
+            '[completed]\n\nPrompt: a\n\nAgent:\nhello\n\n[completed]\n\nPrompt: b\n\n'
+                .. 'Agent:\nhello\n\n[completed]\n\nPrompt: c'
+        ),
+        text(buf)
+    )
+    finish()
+
+    a = acp_start(function(r)
+        r._meta = { steering = { supported = true } }
+    end)
+    vim.list_extend(a, steps(acp, 5, 5))
+    vim.list_extend(a, {
+        steer_request('a', 'sa'),
+        steer_request('b', 'sb'),
+        respond(refused, 'sa'),
+        ended[3],
+        ended[4],
+        { op = 'delay', ms = 150 },
+        respond(refused, 'sb'),
+    })
+    buf = open({ version = 1, profile = 'acp-v1', steps = a }, 'copilot')
+    send(buf, 'hello')
+    for _, t in ipairs({ 'a', 'b' }) do
+        type_draft(buf, t)
+        enter(buf)
+    end
+    await(function()
+        return warned(buf, note)
+    end, 'a refused; transcript:\n' .. text(buf))
+    keys('<C-c>')
+    await(function()
+        return has(buf, '[cancelled]') and virtual(buf) == '' and draft(buf) ~= ''
+    end, 'answers; transcript:\n' .. text(buf))
+    assert(draft(buf) == 'a\n\nb', draft(buf))
+    finish()
+
+    -- A steer whose answer is not a refusal (it may have reached the agent)
+    -- goes back into the draft, with a warning.
+    a = acp_start(function(r)
+        r._meta = { steering = { supported = true } }
+    end)
+    vim.list_extend(a, steps(acp, 5, 6))
+    vim.list_extend(a, acp_steer('odd', { outcome = 'later' }))
+    vim.list_extend(a, steps(acp, 7, 7))
+    buf = open({ version = 1, profile = 'acp-v1', steps = a }, 'copilot')
+    send(buf, 'hello')
+    type_draft(buf, 'odd')
+    enter(buf)
+    turn(buf)
+    await(function()
+        return draft(buf) == 'odd' and virtual(buf) == ''
+    end, 'returned to the draft; transcript:\n' .. text(buf))
+    assert(warned(buf, 'Could not add the prompt to the running turn: unexpected answer'))
     finish()
 
     -- When the turn ends before the agent took either of two steers, the
@@ -3029,9 +3135,9 @@ test('send now', function()
     buf = open({ version = 1, profile = 'acp-v1', steps = a }, 'copilot')
     send(buf, 'hello')
     type_draft(buf, 'a')
-    keys('<S-CR>')
+    enter(buf)
     type_draft(buf, 'b')
-    keys('<S-CR>')
+    enter(buf)
     await(function()
         return has(buf, '[completed]')
     end, 'turn ended')
@@ -3044,49 +3150,34 @@ test('send now', function()
     )
     finish()
 
-    -- Other ACP agents have the turn interrupted, and the prompt is sent once
-    -- it has stopped: also an agent's /permissions once chosen in a picker,
-    -- and a user command's send() while the turn is being cancelled goes
-    -- ahead of both. A blank draft interrupts the turn for the next queued
-    -- prompt, or warns without one.
+    -- Other ACP agents queue the prompt, also a user command's send(), and
+    -- the turn is not interrupted.
     a = acp_start()
-    vim.list_extend(a, acp_prompt('hello', true))
-    vim.list_extend(a, acp_prompt('soon'))
-    vim.list_extend(a, acp_prompt('/permissions allow-all', true))
+    local first = acp_prompt('hello')
+    table.insert(first, 3, { op = 'delay', ms = 150 })
+    vim.list_extend(a, first)
     vim.list_extend(a, acp_prompt('q1'))
+    vim.list_extend(a, acp_prompt('soon'))
     buf = open({ version = 1, profile = 'acp-v1', steps = a }, 'copilot', go)
     send(buf, 'hello')
     await(function()
         return has(buf, 'Agent:\nhello')
     end, 'streamed text')
-    vim.ui.select = function(items, _, cb)
-        assert(items[2] == 'allow-all', vim.inspect(items))
-        cb(items[2])
-    end
-    type_draft(buf, '/permissions')
-    keys('<S-CR>')
-    await(function()
-        return status(buf, 'cancelling')
-    end, 'cancelling')
-    type_draft(buf, '/go soon')
-    keys('<S-CR>')
-    assert(virtual(buf) == 'Queued: soon\nQueued: /permissions allow-all', virtual(buf))
-    await(function()
-        return has(buf, 'Prompt: /permissions allow-all\n\nAgent:\nhello')
-    end, '/permissions sent now; transcript:\n' .. text(buf))
-    assert(
-        has(buf, '[cancelled]\n\nPrompt: soon\n\nAgent:\nhello\n\n[completed]\n\nPrompt: /perm'),
-        text(buf)
-    )
     type_draft(buf, 'q1')
     enter(buf)
-    assert(virtual(buf) == 'Queued: q1', virtual(buf))
-    type_draft(buf, '')
-    keys('<S-CR>')
-    turn(buf, 2)
-    assert(has(buf, '[cancelled]\n\nPrompt: q1\n\nAgent:\nhello\n\n[completed]'), text(buf))
-    keys('<S-CR>')
-    assert(warned(buf, 'Nothing to send'), text(buf))
+    type_draft(buf, '/go soon')
+    enter(buf)
+    assert(virtual(buf) == 'Queued: q1\nQueued: soon', virtual(buf))
+    turn(buf, 3)
+    assert(
+        has(
+            buf,
+            '[completed]\n\nPrompt: q1\n\nAgent:\nhello\n\n[completed]\n\n'
+                .. 'Prompt: soon\n\nAgent:\nhello\n\n[completed]'
+        ),
+        text(buf)
+    )
+    assert(not has(buf, '[cancelled]'), text(buf))
     finish()
 end)
 

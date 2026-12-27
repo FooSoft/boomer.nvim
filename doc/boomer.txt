@@ -49,31 +49,30 @@ that cannot run yet) stays in the prompt, and a warning says why. CTRL-C
 (Insert or Normal mode) cancels the active turn.
 
                                                         *boomer-queue*
-A prompt sent while a turn runs, or while the chat starts or loads a session,
-is queued; meanwhile the prompt's label, sign and text are grayed out
-(`BoomerPromptBusy`, |boomer-highlights|). Queued prompts are shown as
-`Queued:` lines above the prompt
-(below it while the transcript is empty) and are sent one per turn, in order,
-each once the previous turn ends; only then do they enter the transcript.
-Plain prompts, agent commands and user `prompt` commands
-(|boomer-user-commands|) are queued. Boomer's own commands are never queued:
-they run at once, or warn if they cannot run now. CTRL-C and |boomer-/cancel|
-cancel the turn and put the queued prompts back into the draft, before the
-text being typed. A failed turn, an agent exit or a session that fails to load
-also returns them to the draft.
+A prompt sent while a turn runs is steered into it if the agent can: Codex,
+and ACP agents that offer steering (Copilot CLI 1.0.125 or later, and the
+Codex and Claude ACP adapters), take it into the running turn, which goes on
+without starting over; it enters the transcript once the agent has taken it.
+If the turn ended first, or the agent refused it (such as during a Codex
+compaction, with a warning), it is queued ahead of the prompts queued before
+it. If steering fails otherwise, a warning says why and it goes back into the
+draft. A cancel leaves it queued until the agent answers, then returns it to
+the draft unless it was taken.
 
-<S-CR> in Normal mode sends a prompt now instead, ahead of the queued prompts.
-Codex, and ACP agents that offer steering (Copilot CLI 1.0.125 or later, and
-the Codex and Claude ACP adapters), take it into the running turn, which goes
-on without starting over; it enters the transcript once the agent has taken
-it. If the turn ended first, it is the next prompt sent. If the agent cannot
-take it (such as during a Codex compaction), a warning says why and it goes
-back into the draft. A cancel leaves it queued until the agent answers, then
-returns it to the draft unless it was taken. Without steering, the turn is
-interrupted, so the prompt is sent as soon as the agent stops, followed by the
-rest of the queue. Agent commands, such as Copilot's `/permissions`, always
-interrupt the turn; Boomer's own commands run as with <CR>. With a blank
-draft, <S-CR> does the same for the next queued prompt.
+Other prompts sent while a turn runs, or while the chat starts or loads a
+session, are queued: those for agents that cannot steer, agent commands
+(such as Copilot's `/permissions`), and drafts sent with <S-CR> in Normal
+mode, which queues rather than steers. Meanwhile the prompt's label, sign
+and text are grayed out (`BoomerPromptBusy`, |boomer-highlights|). Queued
+prompts are shown as `Queued:` lines above the prompt (below it while the
+transcript is empty) and are sent one per turn, in order, each once the
+previous turn ends; only then do they enter the transcript. User `prompt`
+commands (|boomer-user-commands|) are steered or queued like plain prompts.
+Boomer's own commands are never queued: they run at once, or warn if they
+cannot run now. CTRL-C and |boomer-/cancel| cancel the turn and put the
+queued prompts back into the draft, before the text being typed. A failed
+turn, an agent exit or a session that fails to load also returns them to
+the draft.
 
 - One chat per Neovim instance. Hiding the window keeps it; |:bdelete| or
   `:Boomer /close` ends it. History is read-only; only the draft is sent.
@@ -145,12 +144,13 @@ draft, <S-CR> does the same for the next queued prompt.
                         |boomer-start|).
 
 :Boomer {text}          Submit {text} as if typed in the prompt and sent
-                        with <CR>: a prompt is sent (queued during a turn,
-                        |boomer-queue|), starting an agent if there is no
-                        chat; `//text` sends `/text`. The chat is shown
-                        in the current tab page, but the current window stays
-                        current, so you keep editing while the reply streams.
-                        A line that cannot be sent or run now only warns.
+                        with <CR>: a prompt is sent (steered into or queued
+                        during a turn, |boomer-queue|), starting an agent if
+                        there is no chat; `//text` sends `/text`. The chat is
+                        shown in the current tab page, but the current window
+                        stays current, so you keep editing while the reply
+                        streams. A line that cannot be sent or run now only
+                        warns.
 
 :Boomer /{command} [{args}]
                         Run {command}, one of the commands below, such as
@@ -385,9 +385,10 @@ function(status) returning one) and exactly one of:
   message first.
 
 `ctx` has `args`, `buf` (chat buffer), `status` (|boomer.status()|),
-`send(text)` (send a prompt like the draft: queued during a turn) and
-`write(text)` (write a note into the chat). Once the chat or its session is
-replaced (such as by `/new`), `send()` and `write()` do nothing. Example: >lua
+`send(text)` (send a prompt like the draft: steered into or queued during a
+turn) and `write(text)` (write a note into the chat). Once the chat or its
+session is replaced (such as by `/new`), `send()` and `write()` do nothing.
+Example: >lua
 
     require('boomer').setup({
         commands = {
@@ -571,12 +572,11 @@ Example: >lua
 
 Boomer defines no global mappings. In the chat buffer:
 
-  <CR>          (Insert) Send the draft or run the command; a prompt is
-                queued during a turn (|boomer-queue|).
-  <S-CR>        (Normal) Send a prompt now: ahead of queued prompts, into
-                the active turn if the agent can steer, else interrupting it
-                (|boomer-queue|). With a blank draft, do so for the next
-                queued prompt.
+  <CR>          (Insert) Send the draft or run the command; during a turn,
+                a prompt is steered into it, or queued if the agent cannot
+                steer (|boomer-queue|).
+  <S-CR>        (Normal) Like <CR>, but queue a prompt during a turn
+                rather than steering it.
   CTRL-C        (Insert, Normal) Cancel the active turn; queued prompts
                 return to the draft, like |boomer-/cancel|.
   <S-Tab>       (Insert, Normal, Visual) Switch to the next session mode

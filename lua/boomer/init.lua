@@ -67,7 +67,7 @@
 ---@field load_session fun(self, id: string, cwd: string, cb: fun(err: table?))
 ---@field list_sessions fun(self, cwd: string, cb: fun(err: table?, items: { id: string, title: string, updated: string? }[]?))
 ---@field prompt fun(self, text: string, cb: fun(err: table?, status: string?))
----@field steer? fun(self, text: string, cb: fun(err: table?, joined: boolean?)): boolean Add text to the running turn; false if the agent cannot (cb never runs). `joined` is false if no turn could take it, leaving it to be sent as a prompt.
+---@field steer? fun(self, text: string, cb: fun(err: table?, joined: boolean?)): boolean Add text to the running turn; false if the agent cannot (cb never runs). `joined` is false if no turn could take it, leaving it to be sent as a prompt; an error with `remote` set is the agent's answer, so it did not take the text.
 ---@field cancel fun(self, cb: fun(err: table)?)
 ---@field compact? fun(self, cb: fun(err: table?, status: string?)) Native compaction, if supported.
 ---@field rate_limits? fun(self, cb: fun()) Refresh the `limits` status before /usage.
@@ -107,6 +107,7 @@ local M = {}
 ---@field draft? string Put back into the draft instead of `line`.
 ---@field command? boolean An agent command: never steered into a turn.
 ---@field steering? boolean Being steered into the running turn (see hurry()).
+---@field steered? boolean Steered and not taken; queued ahead of the prompts queued before it.
 
 ---@type boomer.Chat?
 local chat
@@ -185,7 +186,7 @@ end
 --
 -- Prompts submitted while a turn runs or the session loads wait in c.prompts
 -- and are sent one per turn, in order (drain). They are shown as virtual
--- lines until sent. One sent now may join the running turn instead (hurry).
+-- lines until sent. One steered into the running turn skips them (hurry).
 -- A cancel, a failed turn or the loss of the session puts them back into the
 -- draft (restore); one being steered waits for the agent's answer first.
 
@@ -210,13 +211,18 @@ local function unshift(view, text)
     view:set_draft(typed ~= '' and (text .. '\n\n' .. typed) or text)
 end
 
--- Move the queued prompts into the draft. Unless `all`, prompts being steered
--- stay queued until the agent has answered (see hurry): they may have been
--- sent.
+-- Move the queued prompts into the draft. Unless `all`, prompts steered into
+-- the turn stay queued while the agent has yet to answer for any of them (see
+-- hurry): they may have been sent, and the rest go into the draft with them,
+-- in order.
 local function restore(c, all)
+    local pending = false
+    for _, e in ipairs(c.prompts) do
+        pending = pending or e.steering == true
+    end
     local parts, kept = {}, {}
     for _, e in ipairs(c.prompts) do
-        if e.steering and not all then
+        if pending and e.steered and not all then
             e.restored = true
             table.insert(kept, e)
         else
@@ -818,37 +824,39 @@ local function interrupt(c)
     end)
 end
 
--- Index of the first queued prompt not being steered.
+-- Index of the first queued prompt not steered into a turn: steered prompts
+-- keep the order they were sent in, ahead of the others.
 local function head(c)
     local i = 1
-    while c.prompts[i] and c.prompts[i].steering do
+    while c.prompts[i] and c.prompts[i].steered do
         i = i + 1
     end
     return i
 end
 
--- Get queued prompt `e`, at head(), to the agent now. If the agent can steer,
--- it is added to the running turn and shown as sent once the agent has taken
--- it. If no turn could take it, it stays first in the queue. If steering
--- failed (with a warning: it may still have reached the agent) or the queue
--- was restored meanwhile, it goes into the draft, in queue order once all
--- steers are answered. Otherwise (or for an agent command) the turn is
--- interrupted, so it is sent next. While the session loads it is just first
--- in the queue.
+-- Steer queued prompt `e`, at head(), into the running turn; it is shown as
+-- sent once the agent has taken it. If no turn could take it, or the agent
+-- refused it (with a warning), it stays queued ahead of the prompts queued
+-- before it. If steering failed otherwise (with a warning: it may still have
+-- reached the agent) or the queue was restored meanwhile, it goes into the
+-- draft, in queue order once all steers are answered. If the agent cannot
+-- steer now, it goes last in the queue.
 local function hurry(c, e)
     local client = c.client
-    if not c.busy or c.cancelling then
-        return
-    elseif e.command or not client.steer then
-        return interrupt(c)
-    end
-    e.steering = true
+    e.steering, e.steered = true, true
     local steered = client:steer(e.text, function(err, joined)
         if c.closed or c.dead or c.client ~= client then
             return
         end
         e.steering = nil
-        if err then
+        if err and err.remote and not e.restored then
+            warn(
+                'The agent did not add the prompt to the running turn ('
+                    .. err.message
+                    .. '); it is sent next',
+                c
+            )
+        elseif err then
             warn('Could not add the prompt to the running turn: ' .. err.message, c)
             e.restored = true
         elseif joined then
@@ -876,33 +884,35 @@ local function hurry(c, e)
         drain(c)
     end)
     if not steered then
-        e.steering = nil
-        interrupt(c)
+        e.steering, e.steered = nil, nil
+        table.remove(c.prompts, head(c))
+        table.insert(c.prompts, e)
     end
 end
 
 -- Send prompt `e` now, or queue it while a turn runs or the session loads
 -- (callers check the `queue` gate). `e.line` is shown as the user's message.
--- `now` puts it ahead of the queue and hurries it to the agent (see hurry);
--- the rest of the queue follows.
+-- Unless `queue`, it is added to the running turn instead if the agent can
+-- (see hurry); agent commands are always queued.
 ---@param e boomer.Queued
-local function submit(c, e, now)
+local function submit(c, e, queue)
     if not occupied(c) then
         return send(c, e.text, e.line)
     end
-    table.insert(c.prompts, now and head(c) or #c.prompts + 1, e)
-    sync_queue(c)
-    if now then
+    local steer = not queue and c.busy and not c.cancelling and not e.command and c.client.steer
+    table.insert(c.prompts, steer and head(c) or #c.prompts + 1, e)
+    if steer then
         hurry(c, e)
     end
+    sync_queue(c)
     drain(c)
 end
 
 -- Send `/name args` to the agent as prompt text (an agent command), like
 -- submit().
-local function send_command(c, name, args, now)
+local function send_command(c, name, args)
     local line = command_line(name, args)
-    submit(c, { text = line, line = line, command = true }, now)
+    submit(c, { text = line, line = line, command = true })
 end
 
 -- Commands --------------------------------------------------------------------
@@ -924,9 +934,9 @@ local function extra_args(item, args)
 end
 
 -- Context passed to user `run` commands (see :help boomer-user-commands);
--- `now` makes send() go ahead of the queue (see submit). Once the session
--- (and so the view) is replaced, send() and write() do nothing.
-local function context(args, now)
+-- `queue` makes send() queue its prompt (see submit). Once the session (and
+-- so the view) is replaced, send() and write() do nothing.
+local function context(args, queue)
     local c = chat
     local view = c and c.view
     return {
@@ -935,7 +945,7 @@ local function context(args, now)
         status = M.status(),
         send = function(text)
             if current(c, view) and can_send(c, text) then
-                submit(c, { text = text, line = text }, now)
+                submit(c, { text = text, line = text }, queue)
                 return true
             end
         end,
@@ -949,15 +959,15 @@ end
 
 -- Run a slash command: a builtin (M[name]), an agent command (sent as text)
 -- or a user command (`run` or a `prompt` template). Returns true if it ran,
--- was sent or was queued. `now` sends a prompt it makes at once (see submit).
-local function run_command(c, name, args, now)
+-- was sent or was queued. `queue` queues a prompt it makes (see submit).
+local function run_command(c, name, args, queue)
     local item = commands.find(config.options.commands, c and c.agent_commands or {}, name)
     if not item then
         return unknown(name)
     elseif extra_args(item, args) then
         return
     elseif item.source == 'builtin' then
-        return M[name](args ~= '' and args or nil, now)
+        return M[name](args ~= '' and args or nil)
     end
     local line = command_line(name, args)
     local spec = item.spec
@@ -965,7 +975,7 @@ local function run_command(c, name, args, now)
         if c then
             echo(c, line)
         end
-        local ok, err = pcall(spec.run, args, context(args, now))
+        local ok, err = pcall(spec.run, args, context(args, queue))
         if not ok then
             return warn('/' .. name .. ': ' .. tostring(err))
         end
@@ -977,23 +987,23 @@ local function run_command(c, name, args, now)
     if not text:find('%S') then
         return warn('/' .. name .. ' produced an empty prompt')
     end
-    submit(c, { text = text, line = line, command = item.source == 'agent' }, now)
+    submit(c, { text = text, line = line, command = item.source == 'agent' }, queue)
     return true
 end
 
 -- Submit a draft typed in the prompt; one that cannot be submitted now goes
 -- back into the draft, after a warning saying why. A blank draft is ignored.
--- `now` sends a prompt at once (see submit).
-local function enter(c, view, text, now)
+-- `queue` queues a prompt rather than steering it (see submit).
+local function enter(c, view, text, queue)
     if not text:find('%S') then
         return unshift(view, text)
     end
     local cmd = commands.parse(text)
     local ok
     if cmd and cmd.name then
-        ok = run_command(c, cmd.name, cmd.args, now)
+        ok = run_command(c, cmd.name, cmd.args, queue)
     elseif can_send(c, cmd and cmd.text or text) then
-        submit(c, { text = cmd and cmd.text or text, line = text }, now)
+        submit(c, { text = cmd and cmd.text or text, line = text }, queue)
         ok = true
     end
     if not ok then
@@ -1072,20 +1082,14 @@ local function attach(c, view)
     vim.keymap.set('n', '<C-c>', function()
         cancel(c)
     end, { buffer = buf, desc = 'Cancel Boomer turn' })
-    -- Send the draft ahead of the queue, steering it into the turn or
-    -- interrupting it; a blank draft does so for the next queued prompt.
+    -- Queue the draft rather than steering it into the running turn.
     vim.keymap.set('n', '<S-CR>', function()
         local text = view:draft()
-        local e = c.prompts[head(c)]
         if text:find('%S') then
             view:set_draft('')
             enter(c, view, text, true)
-        elseif not e then
-            warn('Nothing to send', c)
-        else
-            hurry(c, e)
         end
-    end, { buffer = buf, desc = 'Send Boomer prompt now' })
+    end, { buffer = buf, desc = 'Queue Boomer prompt' })
     -- Agents' own UIs switch modes with <S-Tab>. The completion menu keeps it;
     -- the change waits for the expr mapping's textlock to end.
     vim.keymap.set({ 'i', 'n', 'x' }, '<S-Tab>', function()
@@ -1566,7 +1570,7 @@ local function on_choice(c, fn)
 end
 
 -- Set the setting of command `name` to `value`, or pick it.
-local function choose_setting(name, value, now)
+local function choose_setting(name, value)
     local c = chat
     if not check(c, 'session') then
         return
@@ -1576,11 +1580,11 @@ local function choose_setting(name, value, now)
     if cmd then
         local values = not value and commands.hint_values(cmd.hint) or {}
         if #values == 0 then
-            send_command(c, name, value, now)
+            send_command(c, name, value)
             return true
         end
         local chosen = on_choice(c, function(choice)
-            send_command(c, name, choice, now)
+            send_command(c, name, choice)
         end)
         pick(c, values, { prompt = prompt, format_item = tostring }, chosen)
         return true
@@ -1626,14 +1630,12 @@ function next_mode()
 end
 
 -- M.model(), M.effort(), M.mode() and M.permissions(): set the value (an ID
--- or name), or pick it when nil; `now` sends an agent command at once (see
--- submit). /mode is the only way out of Copilot's plan mode: the model cannot
--- leave it.
+-- or name), or pick it when nil. /mode is the only way out of Copilot's plan
+-- mode: the model cannot leave it.
 for name in pairs(util.categories) do
     ---@param value? string
-    ---@param now? boolean
-    M[name] = function(value, now)
-        return choose_setting(name, value, now)
+    M[name] = function(value)
+        return choose_setting(name, value)
     end
 end
 
@@ -1733,8 +1735,7 @@ end
 -- Compact the conversation natively (as a turn, so only between turns), or
 -- through the agent's own command, which also takes focus instructions.
 ---@param focus? string
----@param now? boolean Send the agent's command at once (see submit).
-function M.compact(focus, now)
+function M.compact(focus)
     local c = chat
     if not check(c, 'session') then
         return
@@ -1747,7 +1748,7 @@ function M.compact(focus, now)
             c.client:compact(cb)
         end, 'compacted')
     elseif c.agent_commands.compact then
-        send_command(c, 'compact', focus, now)
+        send_command(c, 'compact', focus)
     elseif c.client.compact then
         return warn('This agent takes no compaction instructions', c)
     else
