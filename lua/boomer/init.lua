@@ -14,22 +14,48 @@
 ---@field tool fun(title: string) A tool call started (or failed).
 ---@field diff fun(diffs: boomer.Diff[]) A tool call's file changes; once per tool call.
 ---@field error fun(msg: string)
----@field permission fun(req: boomer.Permission) The agent asks before acting.
----@field settled fun() The agent withdrew a permission request (set its `done`).
+---@field permission fun(req: boomer.Permission) The agent asks before acting, or asks a question.
+---@field settled fun() The agent withdrew a request (set its `done`).
 ---@field exit fun(msg: string) The agent process exited.
 ---@field status fun(fields: table) Status fields to merge; vim.NIL clears one.
 ---@field commands fun(list: { name: string, desc: string?, hint: string? }[]) Agent slash commands.
 
----A permission request. Answered at most once: by the user, or by the
----adapter (cancel, turn end), which sets `done`.
+---A permission request, or a question if it has `fields`. Answered at most
+---once: by the user, or by the adapter (cancel, turn end), which sets `done`.
 ---@class boomer.Permission
 ---@field title string
 ---@field details string[]
----@field choices { label: string, result: any }[] Everything but Deny.
----@field deny any Result sent for Deny (and when the picker is dismissed).
+---@field choices? { label: string, result: any }[] Everything but Deny (permissions only).
+---@field fields? boomer.Field[] A question's fields, answered one at a time.
+---@field submit? fun(values: table<string, any>): any A question's result, given its answers.
+---@field deny any Result sent for Deny, a dismissed picker or a declined question.
+---@field cancel? any Result the adapter sends when the turn is cancelled or ends.
 ---@field diffs? boomer.Diff[] File changes to approve, unless already shown.
 ---@field reply fun(result: any)
 ---@field done? boolean
+---@field values? table<string, any> Answers so far (kept by the chat).
+---@field shown? table<string, string> Answer labels so far (kept by the chat).
+---@field at? integer Index of the field to answer next (kept by the chat).
+---@field marks? table<integer, boolean> Choices marked in a `multi` field (kept by the chat).
+---@field draft? string Invalid text typed, to edit (kept by the chat).
+---@field gen? integer Picker generation (kept by the chat).
+
+---A question field. With `choices` it is answered with a picker, else by
+---typing. Its value is the chosen `value` (a list of them if `multi`), or the
+---typed text (a number for `input` number and integer); nil if skipped.
+---@class boomer.Field
+---@field id string
+---@field label string Names it in the transcript.
+---@field prompt string The picker's or input's prompt.
+---@field choices? { label: string, value: any, desc: string? }[]
+---@field multi? boolean Several choices may be picked.
+---@field other? boolean An extra choice is answered by typing.
+---@field input? 'string'|'number'|'integer' What is typed (default string).
+---@field secret? boolean Typed without echo.
+---@field optional? boolean May be skipped.
+---@field default? any
+---@field min? number Minimum value, length or number of choices.
+---@field max? number Maximum value, length or number of choices.
 
 ---The adapter interface, implemented by boomer.codex and boomer.acp. Errors
 ---are { message = string } tables; `session` is set while a session is open.
@@ -61,9 +87,9 @@ local M = {}
 ---@field session? string Open session ID (set once it is ready).
 ---@field agent_commands table<string, table> Slash commands advertised by the agent.
 ---@field sessions? table[] Last listed saved sessions (for their titles).
----@field requests boomer.Permission[] Permission requests waiting to be shown.
+---@field requests boomer.Permission[] Permission requests and questions waiting to be shown.
 ---@field prompts boomer.Queued[] Prompts waiting for the turn or session to be ready.
----@field asking? boomer.Permission The request being shown.
+---@field asking? boomer.Permission The request or question being shown.
 ---@field loading? boolean Starting the agent or opening a session.
 ---@field busy? boolean A turn is running.
 ---@field cancelling? boolean
@@ -220,10 +246,12 @@ end
 -- the chat (typing /model, or a permission request while typing) returns
 -- there once it is answered and Normal mode is back in the chat window. A
 -- picker opened while another's answer is handled (the next permission
--- request) inherits this, and only the last one returns to Insert mode.
+-- request) inherits this, and only the last one returns to Insert mode. A
+-- picker answered after a newer one opened (shown again by :Boomer) leaves
+-- that to the newer one.
 
--- The picker whose answer is being handled, if any.
-local answering
+-- The picker whose answer is being handled, if any, and the last one opened.
+local answering, latest
 
 -- Start Insert mode at the end of the draft if `win` is the current chat window.
 local function insert(win)
@@ -257,11 +285,13 @@ local function resume(win)
     end
 end
 
--- vim.ui.select with the callback scheduled once; cb(nil, err) if the UI
--- throws. The picker opens on the next tick, after the mapping that opened
--- it. If wanted() is false by then, it is not opened and cb(nil) runs.
-local function ui_select(items, opts, cb, wanted)
+-- Open a picker or input with open(done), where done(answer) takes the
+-- answer, and call cb(answer) scheduled, once; cb(nil, err) if the UI throws.
+-- It opens on the next tick, after the mapping that opened it. If wanted() is
+-- false by then, it is not opened and cb(nil) runs.
+local function ui_call(open, cb, wanted)
     local picker = {}
+    latest = picker
     if answering then
         picker.win, answering.chained = answering.win, true
     elseif vim.api.nvim_get_mode().mode:sub(1, 1) == 'i' and vim.bo.filetype == 'boomer' then
@@ -276,7 +306,7 @@ local function ui_select(items, opts, cb, wanted)
                 answering = picker
                 local ok, e = pcall(cb, item, err)
                 answering = outer
-                if picker.win and not picker.chained then
+                if picker.win and not picker.chained and latest == picker then
                     resume(picker.win)
                 end
                 if not ok then
@@ -285,21 +315,41 @@ local function ui_select(items, opts, cb, wanted)
             end)
         end
     end
-    opts.format_item = opts.format_item or function(item)
-        return item.label
-    end
     vim.schedule(function()
         if wanted and not wanted() then
             return answer()
         end
-        -- on_choice gets (item, idx); idx must not be taken for an error.
-        local ok, err = pcall(vim.ui.select, items, opts, function(item)
-            answer(item)
-        end)
+        local ok, err = pcall(open, answer)
         if not ok then
             answer(nil, 'UI error: ' .. tostring(err))
         end
     end)
+end
+
+-- vim.ui.select through ui_call().
+local function ui_select(items, opts, cb, wanted)
+    opts.format_item = opts.format_item or function(item)
+        return item.label
+    end
+    ui_call(function(done)
+        -- on_choice gets (item, idx); idx must not be taken for an error.
+        vim.ui.select(items, opts, function(item)
+            done(item)
+        end)
+    end, cb, wanted)
+end
+
+-- vim.ui.input through ui_call(); `secret` reads with inputsecret() instead.
+-- inputsecret() returns '' for <Esc> and CTRL-C, so an empty secret is taken
+-- as dismissing it.
+local function ui_input(opts, cb, wanted, secret)
+    ui_call(function(done)
+        if not secret then
+            return vim.ui.input(opts, done)
+        end
+        local ok, text = pcall(vim.fn.inputsecret, opts.prompt)
+        done(ok and text ~= '' and text or nil)
+    end, cb, wanted)
 end
 
 -- A chat's picker. Some UIs close without calling back (fzf-lua on <Esc>), so
@@ -347,7 +397,8 @@ local function blocked(c, gate)
     elseif gate == 'session' then
         return not c.session and no_session or nil
     elseif pending(c) then
-        return 'A permission request is waiting; :Boomer shows it again'
+        return (c.asking.fields and 'A question' or 'A permission request')
+            .. ' is waiting; :Boomer shows it again'
     elseif occupied(c) then
         return 'A turn is still active; wait or use /cancel'
     elseif gate == 'idle' then
@@ -375,33 +426,241 @@ local function can_send(c, text)
     return true
 end
 
--- Permissions -----------------------------------------------------------------
+-- Permissions and questions ---------------------------------------------------
 --
 -- Requests are queued and shown one at a time. A request the agent settled
 -- (cancel, turn end) is skipped, also while its picker is open; a late answer
 -- to it is ignored. Dismissing the picker denies.
+--
+-- A question's fields are answered one at a time, with a picker if it has
+-- choices, else by typing. Answers are kept on the request, so a question
+-- shown again by :Boomer goes on with the field it stopped at. Dismissing a
+-- picker or input declines the whole question.
 
-local ask
+local ask, question
 
-local function show(c, req)
+local function live(c, req)
+    return not req.done and not c.closed
+end
+
+-- Answer `req` with `result` (writing `line`) unless the agent settled it
+-- meanwhile, then show the next request. Without a result, only show the next.
+local function settle(c, req, result, line)
+    if c.asking == req then
+        c.asking = nil
+    end
+    if result ~= nil and live(c, req) then
+        req.reply(result)
+        c.view:write(line)
+    end
+    ask(c)
+end
+
+-- A picker shown again by :Boomer replaces the last one: a late answer from
+-- that is ignored.
+local function permit(c, req)
+    req.gen = (req.gen or 0) + 1
+    local gen = req.gen
     local items = { { label = 'Deny', result = req.deny } }
     vim.list_extend(items, req.choices)
     ui_select(items, { prompt = 'Boomer: ' .. req.title }, function(item, err)
-        if c.asking == req then
-            c.asking = nil
-        end
-        if err then
+        if req.gen ~= gen then
+            return
+        elseif err then
             report(c, 'Permission ' .. err)
         end
-        if not req.done and not c.closed then
-            item = item or items[1]
-            req.reply(item.result)
-            c.view:write('Permission: ' .. item.label)
-        end
-        ask(c)
+        item = item or items[1]
+        settle(c, req, item.result, 'Permission: ' .. item.label)
     end, function()
-        return not req.done and not c.closed
+        return live(c, req) and req.gen == gen
     end)
+end
+
+-- Why `n` (a value, length or count) is out of the field's range, or nil.
+local function out_of_range(field, n)
+    if field.min and n < field.min then
+        return 'at least ' .. field.min
+    elseif field.max and n > field.max then
+        return 'at most ' .. field.max
+    end
+end
+
+-- A typed answer as the field's value; nil and why if it is invalid.
+local function parse(field, text)
+    if field.input == 'number' or field.input == 'integer' then
+        local n = tonumber(text)
+        -- JSON has no NaN or infinity.
+        if n and (n ~= n or n == math.huge or n == -math.huge) then
+            n = nil
+        end
+        if not n or field.input == 'integer' and n % 1 ~= 0 then
+            return nil,
+                ('Not %s: %s'):format(field.input == 'integer' and 'an integer' or 'a number', text)
+        end
+        local why = out_of_range(field, n)
+        return not why and n or nil, why and ('The answer must be %s'):format(why)
+    end
+    local why = out_of_range(field, vim.fn.strchars(text))
+    return not why and text or nil, why and ('The answer must have %s characters'):format(why)
+end
+
+-- Picker label of a choice: with its description, and marked if it is the
+-- field's default.
+local function choice_label(field, choice)
+    return choice.label
+        .. (choice.desc and (': ' .. choice.desc) or '')
+        .. (
+            field.default ~= nil
+                and vim.deep_equal(field.default, choice.value)
+                and ' (default)'
+            or ''
+        )
+end
+
+-- Show question `req` from the field at `req.at`; once all are answered,
+-- reply with their values.
+function question(c, req)
+    req.values, req.shown, req.at = req.values or {}, req.shown or {}, req.at or 1
+    req.gen = (req.gen or 0) + 1
+    local gen = req.gen
+    local field = req.fields[req.at]
+    if not field then
+        local lines = {}
+        for _, f in ipairs(req.fields) do
+            lines[#lines + 1] = ('Answer: %s: %s'):format(f.label, req.shown[f.id] or '(skipped)')
+        end
+        return settle(c, req, req.submit(req.values), table.concat(lines, '\n'))
+    end
+    local function wanted()
+        return live(c, req) and req.gen == gen
+    end
+    -- Run fn(answer) for a picker's or input's answer, unless a newer one
+    -- shows the question; a dismissed one declines it.
+    local function handle(fn)
+        return function(answer, err)
+            if req.gen ~= gen then
+                return
+            elseif err then
+                report(c, 'Question ' .. err)
+            end
+            if not live(c, req) then
+                return settle(c, req)
+            elseif answer == nil then
+                return settle(c, req, req.deny, 'Answer: declined')
+            end
+            fn(answer)
+        end
+    end
+    -- Store the field's value (nil skips it) and go on with the next field.
+    local function answered(value, shown)
+        req.values[field.id], req.shown[field.id] = value, shown
+        req.at, req.marks, req.draft = req.at + 1, nil, nil
+        question(c, req)
+    end
+    -- Ask the field again after warning why.
+    local function again(why)
+        warn(why, c)
+        question(c, req)
+    end
+    local prompt = 'Boomer: ' .. field.prompt
+    local function typed()
+        local default = req.draft
+            or (field.default ~= nil and not field.secret and tostring(field.default) or nil)
+        ui_input(
+            { prompt = prompt .. ' ', default = default },
+            handle(function(text)
+                if text == '' then
+                    if field.optional then
+                        return answered(nil, nil)
+                    end
+                    return again('An answer is required')
+                end
+                local value, why = parse(field, text)
+                if value == nil then
+                    req.draft = text
+                    return again(why)
+                end
+                answered(value, field.secret and '(hidden)' or text)
+            end),
+            wanted,
+            field.secret
+        )
+    end
+    if not field.choices then
+        return typed()
+    end
+    local items = {}
+    if field.multi then
+        if not req.marks then
+            req.marks = {}
+            for i, choice in ipairs(field.choices) do
+                req.marks[i] = type(field.default) == 'table'
+                    and vim.list_contains(field.default, choice.value)
+            end
+        end
+        for i, choice in ipairs(field.choices) do
+            items[i] = {
+                label = (req.marks[i] and '[x] ' or '[ ] ') .. choice_label(field, choice),
+                index = i,
+            }
+        end
+        items[#items + 1] = { label = 'Done', done = true }
+        return ui_select(
+            items,
+            { prompt = prompt },
+            handle(function(item)
+                if not item.done then
+                    req.marks[item.index] = not req.marks[item.index]
+                    return question(c, req)
+                end
+                local values, labels = {}, {}
+                for i, choice in ipairs(field.choices) do
+                    if req.marks[i] then
+                        values[#values + 1], labels[#labels + 1] = choice.value, choice.label
+                    end
+                end
+                if #values == 0 and field.optional then
+                    return answered(nil, nil)
+                end
+                local why = out_of_range(field, #values) or (#values == 0 and 'at least 1' or nil)
+                if why then
+                    return again(('Choose %s'):format(why))
+                end
+                answered(values, table.concat(labels, ', '))
+            end),
+            wanted
+        )
+    end
+    for i, choice in ipairs(field.choices) do
+        items[i] = { label = choice_label(field, choice), choice = choice }
+    end
+    if field.other then
+        items[#items + 1] = { label = 'Other (type an answer)', other = true }
+    end
+    if field.optional then
+        items[#items + 1] = { label = 'Skip', skip = true }
+    end
+    ui_select(
+        items,
+        { prompt = prompt },
+        handle(function(item)
+            if item.other then
+                return typed()
+            elseif item.skip then
+                return answered(nil, nil)
+            end
+            answered(item.choice.value, item.choice.label)
+        end),
+        wanted
+    )
+end
+
+local function show(c, req)
+    if req.fields then
+        question(c, req)
+    else
+        permit(c, req)
+    end
 end
 
 -- Show the next queued request unless one is already shown.
@@ -420,7 +679,7 @@ function ask(c)
     if req.diffs then
         c.view:diff(req.diffs)
     end
-    local lines = { 'Permission: ' .. req.title }
+    local lines = { (req.fields and 'Question: ' or 'Permission: ') .. req.title }
     vim.list_extend(lines, req.details)
     c.view:write(table.concat(lines, '\n'))
     show(c, req)
@@ -584,8 +843,7 @@ end
 -- or a user command (`run` or a `prompt` template). Returns true if it ran,
 -- was sent or was queued. `now` sends a prompt it makes at once (see submit).
 local function run_command(c, name, args, now)
-    local item =
-        commands.find(config.options.commands, c and c.agent_commands or {}, name)
+    local item = commands.find(config.options.commands, c and c.agent_commands or {}, name)
     if not item then
         return unknown(name)
     elseif extra_args(item, args) then

@@ -4,8 +4,9 @@
 -- A prompt is one long-lived session/prompt request; session/update
 -- notifications stream text, tool calls and status meanwhile. Settings are the
 -- agent's session config options (plus legacy session modes and models),
--- changed on the agent immediately. Implements the client interface described
--- in boomer.init.
+-- changed on the agent immediately. Agents ask questions with form-mode
+-- elicitation/create. Implements the client interface described in
+-- boomer.init.
 local adapter = require('boomer.adapter')
 local util = require('boomer.util')
 local M = {}
@@ -38,7 +39,8 @@ function M.start(profile, on, cb)
     end
     self.rpc:request('initialize', {
         protocolVersion = 1,
-        clientCapabilities = vim.empty_dict(),
+        -- Form elicitation lets agents ask questions (Copilot's ask_user).
+        clientCapabilities = { elicitation = { form = vim.empty_dict() } },
         clientInfo = { name = 'boomer', version = '0.1.0' },
     }, function(e, r)
         if not e and r.protocolVersion ~= 1 then
@@ -335,18 +337,69 @@ end
 -- turn ended).
 function Acp:settle_requests()
     for _, req in pairs(self.requests) do
-        req.reply(cancelled)
+        req.reply(req.cancel or cancelled)
     end
 end
 
--- session/request_permission is the only request agents send us (we advertise
--- no file system or terminal capabilities). The agent's reject-once option
--- becomes "Deny"; without one, Deny answers cancelled.
+-- An elicitation/create form as a question (a boomer.Permission with
+-- fields), or nil and why. A form without fields asks to allow the request.
+local function form_question(p)
+    local message = type(p.message) == 'string' and p.message or 'Question'
+    local fields, err = util.form(message, p.requestedSchema)
+    if not fields then
+        return nil, err
+    end
+    local req = {
+        title = message,
+        details = {},
+        deny = { action = 'decline' },
+        cancel = { action = 'cancel' },
+    }
+    if #fields == 0 then
+        req.choices = { { label = 'Allow', result = { action = 'accept' } } }
+        return req
+    end
+    req.fields = fields
+    req.submit = function(values)
+        return { action = 'accept', content = util.content(fields, values) }
+    end
+    return req
+end
+
+-- Requests agents send us: session/request_permission, and form-mode
+-- elicitation/create (we advertise no file system, terminal or URL
+-- elicitation capabilities). Requests outside the current session's turn are
+-- answered as cancelled.
 function Acp:server_request(method, p, reply, id)
-    if method ~= 'session/request_permission' then
+    if method == 'elicitation/create' then
+        self:elicit(p, reply, id)
+    elseif method == 'session/request_permission' then
+        self:permission(p, reply, id)
+    else
         reply({ code = -32601, message = 'Method not supported: ' .. method })
+    end
+end
+
+function Acp:elicit(p, reply, id)
+    if p.mode ~= 'form' then
+        reply({ code = -32602, message = 'Unsupported elicitation mode: ' .. tostring(p.mode) })
+        return
+    elseif p.sessionId ~= self.session or not self.turn then
+        reply(nil, { action = 'cancel' })
         return
     end
+    local req, err = form_question(p)
+    if not req then
+        self.on.error(err)
+        reply({ code = -32602, message = err })
+        return
+    end
+    self:ask(id, req, reply)
+end
+
+-- The agent's reject-once option becomes "Deny"; without one, Deny answers
+-- cancelled.
+function Acp:permission(p, reply, id)
     if p.sessionId ~= self.session or not self.turn then
         reply(nil, cancelled)
         return

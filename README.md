@@ -12,6 +12,7 @@ Features include:
 *   Asking about selected lines, unsaved changes included, from any buffer.
 *   Queuing prompts and setting changes while a turn is running.
 *   Changing the model, reasoning effort, mode and permissions from the chat.
+*   Answering permission requests and the agent's questions with Neovim pickers.
 *   Resuming saved sessions and switching agents in the same window.
 *   Defining your own slash commands and prompt templates.
 *   Showing context, token, cost and rate limit usage in the winbar or statusline.
@@ -206,7 +207,7 @@ Stops the agent and wipes the chat buffer.
 
 ## Chat
 
-The chat opens in Insert mode with the cursor after `Prompt: `. A picker opened while you type, such as for `/model` or a permission request, returns to Insert mode once it is answered. The transcript is read-only. <kbd>Ctrl-R</kbd> inserts a linewise register (such as `+` holding text that ends with a newline) at the cursor, as if typed, rather than above the line; lines put above the prompt in Normal mode, such as with `P`, go into the start of the draft. The following keys are mapped in the chat buffer only:
+The chat opens in Insert mode with the cursor after `Prompt: `. A picker opened while you type, such as for `/model`, a permission request or a question, returns to Insert mode once it is answered. The transcript is read-only. <kbd>Ctrl-R</kbd> inserts a linewise register (such as `+` holding text that ends with a newline) at the cursor, as if typed, rather than above the line; lines put above the prompt in Normal mode, such as with `P`, go into the start of the draft. The following keys are mapped in the chat buffer only:
 
 | Key                             | Action                                                              |
 | -                               | -                                                                   |
@@ -218,6 +219,8 @@ The chat opens in Insert mode with the cursor after `Prompt: `. A picker opened 
 | <kbd>Shift-Tab</kbd>            | Switches to the next session mode                                   |
 
 Prompts sent during a turn, or while the session loads, are queued and sent one per turn, in order; they are shown next to the prompt until they are sent, and the prompt's label, sign and text are grayed out meanwhile. Commands are never queued: they run at once. To steer the agent mid-turn, press <kbd>Shift-Enter</kbd> in Normal mode: a prompt (including an agent command such as Copilot's `/permissions`) goes ahead of the queue and is sent as soon as the interrupted turn stops, with the rest of the queue after it; with a blank draft, the next queued prompt goes. Boomer's own commands run as with <kbd>Enter</kbd>. A draft that cannot be sent or run now, such as `/new` during a turn, stays in the prompt, and a warning says why. Errors and warnings are written into the transcript, and are also shown with `vim.notify` while the chat is hidden.
+
+Permission requests are written into the chat and answered with `vim.ui.select()`; Deny comes first, and dismissing the picker denies. Questions the agent asks (Copilot's `ask_user`, with Copilot CLI 1.0.115 or later; Codex's `request_user_input`, offered in plan mode; and forms from MCP servers that Codex relays, with the server's name) are written as `Question:` lines and answered one field at a time: with a picker if the field has choices, otherwise by typing in `vim.ui.input()` (`inputsecret()` for secrets, where an empty answer counts as dismissing it). The choices may end with "Other (type an answer)" and, for an optional field, "Skip"; Enter on an empty optional input skips it too. Fields that take several choices list them as `[x]` or `[ ]`: pick one to toggle it, then pick "Done". An invalid answer, such as a number out of range, warns and asks again, and the answers are written as `Answer:` lines. Dismissing a picker or input declines the whole question, and <kbd>Ctrl-C</kbd> cancels it with the turn. If a picker closes without an answer, `:Boomer` shows the request again, continuing a question from the field it stopped at. A form without fields, such as Codex's approval of an MCP tool call (whose arguments are listed), is a permission request instead. Other kinds of request from an MCP server, such as opening a URL, are declined with an error. Questions are only shown during a turn; one asked at another time is refused.
 
 The files an agent changes are shown as a `diff` code block after the tool call, or before its permission request so you see the change you approve, whether or not permission is asked. Each change is shown once, highlighted like Vim's diff mode (`BoomerDiffAdd`, `BoomerDiffDelete`, `BoomerDiffText` and `BoomerDiffHunk`, linked to `DiffAdd`, `DiffDelete`, `DiffText` and `DiffChange`), and cut off after [`diff_lines`](#diff_lines) lines.
 

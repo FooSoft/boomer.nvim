@@ -193,6 +193,9 @@ local function finish(code)
     vim.ui.select = function()
         error('unexpected selector')
     end
+    vim.ui.input = function()
+        error('unexpected input')
+    end
     vim.cmd('silent! only')
 end
 
@@ -1192,6 +1195,26 @@ test('pickers return to insert mode', function()
     end, 'terminal picker answer; log: ' .. vim.inspect(log))
     assert(vim.deep_equal(log, { 'pick i', 'answer t', 'insert' }), vim.inspect(log))
     assert(api.nvim_get_current_buf() == buf)
+    -- A picker answered after a newer one opened leaves Insert mode to it.
+    local pending = {}
+    vim.ui.select = function(_, _, cb)
+        log[#log + 1] = 'pick ' .. api.nvim_get_mode().mode
+        vim.cmd.stopinsert()
+        pending[#pending + 1] = cb
+    end
+    log = {}
+    keys('A/model<CR>', '!')
+    await(function()
+        return #pending == 1
+    end, 'first picker')
+    assert(boomer.model())
+    await(function()
+        return #pending == 2
+    end, 'second picker')
+    pending[1](nil)
+    pause(50)
+    assert(vim.deep_equal(log, { 'pick i', 'pick n' }), vim.inspect(log))
+    pending[2](nil)
     rawset(vim.cmd, 'startinsert', nil)
     finish()
 
@@ -1458,7 +1481,8 @@ test('permission queue and cancel', function()
     pause(30)
     finish()
 
-    -- A permission picker closed without an answer is shown again by :Boomer.
+    -- A permission picker closed without an answer is shown again by :Boomer;
+    -- a late answer from a picker shown before is ignored.
     local shown = 0
     vim.ui.select = function()
         shown = shown + 1
@@ -1468,10 +1492,25 @@ test('permission queue and cancel', function()
     await(function()
         return shown == 1
     end, 'permission picker')
-    vim.ui.select = pick('Allow once')
+    local held = {}
+    vim.ui.select = function(items, opts, cb)
+        held[#held + 1] = function(label)
+            pick(label)(items, opts, cb)
+        end
+    end
     vim.cmd('Boomer')
+    await(function()
+        return #held == 1
+    end, 'permission picker shown again')
+    vim.cmd('Boomer')
+    await(function()
+        return #held == 2
+    end, 'permission picker shown a third time')
+    held[1]('Deny')
+    pause(30)
+    held[2]('Allow once')
     turn(buf)
-    assert(has(buf, 'Permission: Allow once'), text(buf))
+    assert(has(buf, 'Permission: Allow once') and not has(buf, 'Permission: Deny'), text(buf))
     finish()
 
     -- Cancel settles the pending approval; a late answer is ignored.
@@ -3331,6 +3370,306 @@ test('acp protocol edges', function()
         return status(api.nvim_get_current_buf(), 'no session')
     end, 'load unsupported')
     assert(has(api.nvim_get_current_buf(), 'Error: this agent cannot load sessions'))
+    finish()
+end)
+
+test('questions', function()
+    -- Pickers and inputs answer in turn: a string picks the choice it names,
+    -- a function answers itself; inputs take text.
+    local function answer(picks, inputs)
+        vim.ui.select = function(items, opts, cb)
+            local p = assert(table.remove(picks, 1), 'unexpected selector: ' .. opts.prompt)
+            if type(p) == 'function' then
+                return p(items, opts, cb)
+            end
+            pick(p)(items, opts, cb)
+        end
+        vim.ui.input = function(opts, cb)
+            local i = assert(table.remove(inputs, 1), 'unexpected input: ' .. opts.prompt)
+            if type(i) == 'function' then
+                return i(opts, cb)
+            end
+            cb(i)
+        end
+    end
+
+    -- Codex: an option is answered with its label, typed text as a note,
+    -- nothing for a skipped question; dismissing answers nothing at all.
+    local function codex(questions, result)
+        local scenario = load('codex-permission-accept')
+        scenario.steps[10] = request('q1', 'item/tool/requestUserInput', {
+            threadId = 's1',
+            turnId = 't1',
+            itemId = 'tool1',
+            questions = questions,
+        })
+        scenario.steps[11] = response('q1', result)
+        return scenario
+    end
+    local color = {
+        id = 'color',
+        header = 'Color',
+        question = 'Which color?',
+        isOther = true,
+        isSecret = false,
+        options = {
+            { label = 'Red', description = 'Warm' },
+            { label = 'Blue', description = '' },
+        },
+    }
+    local notes = {
+        id = 'notes',
+        header = 'Notes',
+        question = 'Anything else?',
+        isOther = false,
+        isSecret = false,
+        options = vim.NIL,
+    }
+    local seen
+    answer({
+        function(items, opts, cb)
+            seen = vim.tbl_map(opts.format_item, items)
+            pick('Other')(items, opts, cb)
+        end,
+    }, { 'green', '' })
+    local buf = open(codex({ color, notes }, {
+        answers = {
+            color = { answers = { 'None of the above', 'user_note: green' } },
+            notes = { answers = {} },
+        },
+    }))
+    send(buf)
+    turn(buf)
+    assert(
+        vim.deep_equal(seen, { 'Red: Warm', 'Blue', 'Other (type an answer)', 'Skip' }),
+        vim.inspect(seen)
+    )
+    assert(has(buf, 'Question: 2 questions\nColor: Which color?\nNotes: Anything else?'), text(buf))
+    assert(has(buf, 'Answer: Color: green\nAnswer: Notes: (skipped)'), text(buf))
+    finish()
+
+    answer({ 'Red' }, {})
+    buf = open(codex({ color }, { answers = { color = { answers = { 'Red' } } } }))
+    send(buf)
+    turn(buf)
+    assert(has(buf, 'Question: Which color?\n\nAnswer: Color: Red'), text(buf))
+    finish()
+
+    answer({
+        function(_, _, cb)
+            cb(nil)
+        end,
+    }, {})
+    buf = open(codex({ color }, { answers = vim.empty_dict() }))
+    send(buf)
+    turn(buf)
+    assert(has(buf, 'Answer: declined'), text(buf))
+    finish()
+
+    -- ACP: an elicitation/create form. Required fields come first, in order;
+    -- invalid input is warned about and asked again with the text kept; a
+    -- picker closed without an answer is shown again by :Boomer from the
+    -- field it stopped at.
+    local function acp(requests)
+        local scenario = load('acp-permission-accept')
+        scenario.steps[6], scenario.steps[7] = requests[1], requests[2]
+        for i = 3, #requests do
+            table.insert(scenario.steps, 5 + i, requests[i])
+        end
+        return scenario
+    end
+    local function elicit(id, schema, mode)
+        return request(id, 'elicitation/create', {
+            sessionId = 's1',
+            mode = mode or 'form',
+            message = 'Tell me',
+            requestedSchema = schema,
+            toolCallId = 'tool1',
+        })
+    end
+    local schema = {
+        type = 'object',
+        properties = {
+            color = {
+                type = 'string',
+                title = 'Color',
+                enum = { 'red', 'blue' },
+                enumNames = { 'Red', 'Blue' },
+            },
+            count = { type = 'integer', title = 'Count', minimum = 1, maximum = 5 },
+            ok = { type = 'boolean' },
+            ratio = { type = 'number', title = 'Ratio' },
+            tags = {
+                type = 'array',
+                items = { anyOf = { { const = 'a', title = 'A' }, { const = 'b', title = 'B' } } },
+                minItems = 1,
+            },
+        },
+        required = { 'count', 'color', 'tags' },
+    }
+    local invalid = { code = -32602, message = 'unsupported question field: nested' }
+    local prompts, defaults = {}, {}
+    local function typed(text)
+        return function(opts, cb)
+            prompts[#prompts + 1], defaults[#defaults + 1] = opts.prompt, opts.default or ''
+            cb(text)
+        end
+    end
+    local closed = false
+    answer({
+        function()
+            closed = true
+        end,
+        'Blue',
+        'Done',
+        '[ ] A',
+        '[ ] B',
+        '[x] B',
+        'Done',
+        'Skip',
+    }, { typed('x'), typed('9'), typed('3'), typed('inf'), typed('') })
+    buf = open(
+        acp({
+            elicit('e0', schema, 'url'),
+            response('e0', nil, { code = -32602, message = 'Unsupported elicitation mode: url' }),
+            elicit('e1', { type = 'object', properties = { nested = { type = 'object' } } }),
+            response('e1', nil, invalid),
+            elicit('e2', schema),
+            response('e2', {
+                action = 'accept',
+                content = { count = 3, color = 'blue', tags = { 'a' } },
+            }),
+        }),
+        'copilot'
+    )
+    send(buf)
+    await(function()
+        return closed
+    end, 'color picker')
+    assert(warned(buf, 'Not an integer: x') and warned(buf, 'The answer must be at most 5'))
+    vim.cmd('Boomer')
+    turn(buf)
+    assert(vim.deep_equal(defaults, { '', 'x', '9', '', 'inf' }), vim.inspect(defaults))
+    assert(warned(buf, 'Not a number: inf'), text(buf))
+    assert(prompts[1] == 'Boomer: Count ', prompts[1])
+    assert(has(buf, 'Error: unsupported question field: nested'), text(buf))
+    assert(warned(buf, 'Choose at least 1'), text(buf))
+    assert(
+        has(
+            buf,
+            'Answer: Count: 3\nAnswer: Color: Blue\nAnswer: tags: A\nAnswer: ok: (skipped)\n'
+                .. 'Answer: Ratio: (skipped)'
+        ),
+        text(buf)
+    )
+    finish()
+
+    -- A form without fields asks to allow it. Dismissing declines;
+    -- cancelling the turn cancels.
+    answer({
+        'Allow',
+        function(_, opts, cb)
+            assert(opts.prompt == 'Boomer: Tell me', opts.prompt)
+            cb(nil)
+        end,
+    }, {})
+    local one = { type = 'object', properties = { ok = { type = 'boolean' } } }
+    local empty = { type = 'object', properties = vim.empty_dict() }
+    buf = open(
+        acp({
+            elicit('e0', empty),
+            response('e0', { action = 'accept' }),
+            elicit('e1', one),
+            response('e1', { action = 'decline' }),
+        }),
+        'copilot'
+    )
+    send(buf)
+    turn(buf)
+    assert(has(buf, 'Permission: Tell me\n\nPermission: Allow'), text(buf))
+    assert(has(buf, 'Question: Tell me\n\nAnswer: declined'), text(buf))
+    finish()
+
+    local late
+    answer({
+        function(items, _, cb)
+            late = function()
+                cb(items[1])
+            end
+        end,
+    }, {})
+    local scenario = load('acp-permission-cancel')
+    scenario.steps[6] = elicit('e1', one)
+    scenario.steps[7] = response('e1', { action = 'cancel' })
+    buf = open(scenario, 'copilot')
+    send(buf)
+    await(function()
+        return late ~= nil
+    end, 'pending question')
+    keys('<C-c>')
+    await(function()
+        return has(buf, '[cancelled]') and status(buf, 'ready')
+    end, 'cancelled turn')
+    late()
+    pause(30)
+    assert(not has(buf, 'Answer:'), 'late answer was applied')
+    finish()
+
+    -- Codex relays MCP servers' forms. One without fields asks to allow
+    -- the request, like an MCP tool call, whose Deny cancels it; other modes
+    -- are declined.
+    local function mcp(id, mode, message, schema, meta)
+        return request(id, 'mcpServer/elicitation/request', {
+            threadId = 's1',
+            turnId = 't1',
+            serverName = 'docs',
+            mode = mode,
+            message = message,
+            requestedSchema = schema,
+            url = mode == 'url' and 'https://example.com' or nil,
+            elicitationId = mode == 'url' and 'x' or nil,
+            _meta = meta,
+        })
+    end
+    local tool = {
+        codex_approval_kind = 'mcp_tool_call',
+        persist = { 'session', 'always' },
+        tool_params = { path = 'a  b', n = 1 },
+    }
+    local name = {
+        type = 'object',
+        properties = { name = { type = 'string', title = 'Name', description = vim.NIL } },
+        required = { 'name' },
+    }
+    scenario = codex({}, {})
+    scenario.steps[10] = mcp('m0', 'url', 'Sign in')
+    scenario.steps[11] = response('m0', { action = 'decline' })
+    for i, step in ipairs({
+        mcp('m4', 'form', 'Bad', { type = 'object' }),
+        response('m4', { action = 'decline' }),
+        mcp('m5', 'form', 'Bad', { type = 'object', properties = {}, required = { 'x' } }),
+        response('m5', { action = 'decline' }),
+        mcp('m1', 'form', 'Your name?', name),
+        response('m1', { action = 'accept', content = { name = 'Ada' } }),
+        mcp('m2', 'form', 'Run search?', empty, tool),
+        response('m2', { action = 'accept', _meta = { persist = 'session' } }),
+        mcp('m3', 'form', 'Run search?', empty, tool),
+        response(
+            'm3',
+            { action = 'cancel', _meta = { codex_approval_cancellation_reason = 'user' } }
+        ),
+    }) do
+        table.insert(scenario.steps, 11 + i, step)
+    end
+    answer({ 'Allow for this session', 'Deny' }, { 'Ada' })
+    buf = open(scenario)
+    send(buf)
+    turn(buf)
+    assert(has(buf, 'Error: docs: unsupported elicitation mode url, declined'), text(buf))
+    assert(count(buf, 'Error: docs: unsupported form schema, declined') == 2, text(buf))
+    assert(has(buf, 'Question: Your name?\nserver: docs\n\nAnswer: Name: Ada'), text(buf))
+    assert(has(buf, 'Permission: Run search?\nserver: docs\nn: 1\npath: a b'), text(buf))
+    assert(has(buf, 'Permission: Allow for this session') and has(buf, 'Permission: Deny'))
     finish()
 end)
 

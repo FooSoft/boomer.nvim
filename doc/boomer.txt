@@ -41,8 +41,9 @@ enforces its own sandbox. Boomer never adds auto-approval flags.
 `Prompt: ` and press <CR> to send; <S-CR> adds a line. The sent text stays in
 the transcript as typed, after its `Prompt:` label, and replies stream above
 the prompt, under `Agent:` labels, while you type. A picker opened while you
-type in the prompt, such as for `/model` or a permission request, returns to
-Insert mode once it is answered, after the last of several requests. <CR> on
+type in the prompt, such as for `/model`, a permission request or a question,
+returns to Insert mode once it is answered, after the last of several
+requests. <CR> on
 a blank draft does nothing. A draft that cannot be sent or run now (a command
 that cannot run yet) stays in the prompt, and a warning says why. CTRL-C
 (Insert or Normal mode) cancels the active turn.
@@ -82,6 +83,25 @@ load also returns them to the draft.
   |vim.ui.select()|. "Deny" is first, and dismissing the picker denies. If
   the picker closes without an answer (some pickers do this on <Esc>),
   `:Boomer` shows the request again.
+                                                        *boomer-questions*
+- Questions the agent asks (Copilot's `ask_user`, Copilot CLI 1.0.115 or
+  later; Codex's `request_user_input`, offered in plan mode; and forms from
+  MCP servers that Codex relays, with the server's name) are written as
+  `Question:` lines and answered one field at a time: with |vim.ui.select()|
+  if the field has choices, else with |vim.ui.input()| (|inputsecret()| for
+  secrets, where an empty answer counts as dismissing it). Choices may be
+  followed by "Other (type an answer)", which asks for text, and "Skip" for an
+  optional field; Enter on an empty optional input skips it too. A field
+  taking several choices lists them as `[x]` or `[ ]`; picking one toggles it,
+  and "Done" accepts them. An invalid answer (such as a number out of range)
+  warns and asks again. The answers are written as `Answer:` lines. Dismissing
+  a picker or input declines the whole question (`Answer: declined`), and
+  CTRL-C cancels it with the turn. If a picker closes without an answer,
+  `:Boomer` goes on with that field. A form without fields, such as Codex's
+  approval of an MCP tool call (whose arguments are listed), is a permission
+  request instead. Other kinds of request from an MCP server, such as opening
+  a URL, are declined with an error. Questions are only shown during a turn;
+  one asked at another time is refused.
 - If the agent exits, the chat shows the exit code and the end of its stderr.
 - Errors (`Error: ...`) and warnings (`Warning: ...`, such as a command that
   cannot run now) are written into the transcript. While the chat is hidden
@@ -335,10 +355,10 @@ Floats are centered and follow the editor size (|VimResized|). Examples: >lua
                                                         *boomer-signs*
 `signs` marks every line of a message, and of the draft, with a sign of its
 role in the sign column: `prompt` for user messages and `agent` for agent
-messages. Signs are 1 or 2 cells wide; tool, permission and status lines get
-none. They are drawn by the chat's 'statuscolumn', on every screen row of
-wrapped lines, which replaces the sign column ('signcolumn' is `no`) for the
-chat buffer only. Set `signs = false` to disable them. >lua
+messages. Signs are 1 or 2 cells wide; tool, permission, question and status
+lines get none. They are drawn by the chat's 'statuscolumn', on every screen
+row of wrapped lines, which replaces the sign column ('signcolumn' is `no`)
+for the chat buffer only. Set `signs = false` to disable them. >lua
 
     signs = { prompt = '┃', agent = '│' }
 <
@@ -569,9 +589,9 @@ Groups are defined with `default = true`; override them with
                         (|boomer-signs|). Links to `BoomerUserLabel`.
   BoomerAssistantSign   Signs of agent messages. Links to
                         `BoomerAssistantLabel`.
-  BoomerSystem          Tool, permission and status lines, and diff fences,
-                        file headers and cut-off notes. Links to
-                        `Comment`.
+  BoomerSystem          Tool, permission, question and status lines, and
+                        diff fences, file headers and cut-off notes. Links
+                        to `Comment`.
   BoomerError           Errors. Links to `DiagnosticError`.
   BoomerWarning         Warnings. Links to `DiagnosticWarn`.
   BoomerDiffAdd         Added lines of diffs (|boomer-diffs|), as a line

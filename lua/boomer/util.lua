@@ -139,4 +139,127 @@ function M.percent(ctx)
     end
 end
 
+-- `v` if it is a string (JSON null is not), else nil.
+local function str(v)
+    return type(v) == 'string' and v or nil
+end
+
+-- Choices of an enum schema: `enum` (labeled by the legacy `enumNames`) or
+-- titled `oneOf`/`anyOf` constants (`key`); nil unless all are strings.
+local function enum_choices(s, key)
+    local choices = {}
+    if type(s.enum) == 'table' then
+        local names = type(s.enumNames) == 'table' and s.enumNames or {}
+        for i, v in ipairs(s.enum) do
+            if type(v) ~= 'string' then
+                return nil
+            end
+            choices[i] = { label = str(names[i]) or v, value = v }
+        end
+    elseif type(s[key]) == 'table' then
+        for _, o in ipairs(s[key]) do
+            if type(o) ~= 'table' or type(o.const) ~= 'string' then
+                return nil
+            end
+            choices[#choices + 1] = { label = str(o.title) or o.const, value = o.const }
+        end
+    end
+    return #choices > 0 and choices or nil
+end
+
+-- A form schema property as a boomer.Field; nil if its type is unsupported.
+---@return boomer.Field?
+local function form_field(id, s, required)
+    if type(s) ~= 'table' then
+        return nil
+    end
+    local label, desc = str(s.title) or id, str(s.description)
+    ---@type boomer.Field
+    local f = {
+        id = id,
+        label = label,
+        prompt = desc and desc ~= '' and (label .. ': ' .. desc) or label,
+        optional = not required,
+        default = s.default ~= vim.NIL and s.default or nil,
+    }
+    local items = type(s.items) == 'table' and s.items or {}
+    if s.type == 'string' and (s.enum or s.oneOf) then
+        f.choices = enum_choices(s, 'oneOf')
+        if not f.choices then
+            return nil
+        end
+    elseif s.type == 'string' then
+        f.min, f.max = tonumber(s.minLength), tonumber(s.maxLength)
+    elseif s.type == 'number' or s.type == 'integer' then
+        f.input, f.min, f.max = s.type, tonumber(s.minimum), tonumber(s.maximum)
+    elseif s.type == 'boolean' then
+        f.choices = { { label = 'Yes', value = true }, { label = 'No', value = false } }
+    elseif s.type == 'array' then
+        f.multi, f.choices = true, enum_choices(items, 'anyOf')
+        f.min, f.max = tonumber(s.minItems), tonumber(s.maxItems)
+        if not f.choices then
+            return nil
+        end
+    else
+        return nil
+    end
+    return f
+end
+
+-- The fields of a form elicitation's `requestedSchema` (ACP elicitation/create,
+-- and MCP servers' through Codex), or nil and why if it is not an object
+-- schema, requires an undeclared property or has an unsupported one. JSON
+-- objects have no order in Lua: required properties come first, in the
+-- order listed, then the others by name. A lone field without a description
+-- is prompted with the form's message.
+---@param message string
+---@param schema any
+---@return boomer.Field[]?, string?
+function M.form(message, schema)
+    local props = type(schema) == 'table' and schema.properties
+    if type(props) ~= 'table' or schema.type ~= 'object' or vim.islist(props) and #props > 0 then
+        return nil, 'unsupported form schema'
+    end
+    local ids, seen, rest = {}, {}, {}
+    for _, id in ipairs(type(schema.required) == 'table' and schema.required or {}) do
+        if props[id] == nil then
+            return nil, 'unsupported form schema'
+        elseif not seen[id] then
+            ids[#ids + 1], seen[id] = id, true
+        end
+    end
+    for id in pairs(props) do
+        if not seen[id] then
+            rest[#rest + 1] = id
+        end
+    end
+    table.sort(rest)
+    local required = #ids
+    vim.list_extend(ids, rest)
+    local fields = {}
+    for i, id in ipairs(ids) do
+        local f = form_field(id, props[id], i <= required)
+        if not f then
+            return nil, 'unsupported question field: ' .. id
+        end
+        fields[i] = f
+    end
+    if #fields == 1 and fields[1].prompt == fields[1].label then
+        fields[1].prompt = message
+    end
+    return fields
+end
+
+-- A form's answers as the `content` object of its accept result; skipped
+-- fields are left out.
+---@param fields boomer.Field[]
+---@param values table<string, any>
+function M.content(fields, values)
+    local content = vim.empty_dict()
+    for _, f in ipairs(fields) do
+        content[f.id] = values[f.id]
+    end
+    return content
+end
+
 return M

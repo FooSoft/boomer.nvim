@@ -3,8 +3,9 @@
 -- A chat session is a Codex thread; each prompt is a turn that ends with
 -- turn/completed. Model, effort, collaboration mode and permission preset are
 -- staged locally and sent with the next turn/start, which is how the Codex TUI
--- does it. Collaboration modes (plan mode) need the experimental API.
--- Implements the client interface described in boomer.init.
+-- does it. Collaboration modes (plan mode) and questions
+-- (item/tool/requestUserInput) need the experimental API. Implements the
+-- client interface described in boomer.init.
 local adapter = require('boomer.adapter')
 local util = require('boomer.util')
 local M = {}
@@ -491,7 +492,7 @@ function Codex:notification(method, p)
         self:merge_limits(p.rateLimits)
         return
     elseif method == 'serverRequest/resolved' then
-        -- The server withdrew an approval request (the turn moved on).
+        -- The server withdrew a request (the turn moved on).
         local req = self.requests[p.requestId]
         if req then
             req.done = true
@@ -561,11 +562,11 @@ function Codex:notification(method, p)
     end
 end
 
--- Answer outstanding approvals with their deny result (before a cancel, or
--- after the turn ended).
+-- Answer outstanding approvals and questions with their deny result (before a
+-- cancel, or after the turn ended).
 function Codex:settle_requests()
     for _, req in pairs(self.requests) do
-        req.reply(req.deny)
+        req.reply(req.cancel or req.deny)
     end
 end
 
@@ -623,15 +624,167 @@ local function approval(method, p)
     }
 end
 
--- Approval requests outside the current turn are denied without asking.
+-- A request_user_input request as a question (a boomer.Permission with
+-- fields). Answers are lists of strings, as the Codex TUI sends them: the
+-- option's label, or typed text as a "user_note: " (after "None of the
+-- above" if the question has options). Every question may be left
+-- unanswered (an empty list), which is also what declining sends.
+local function user_input(p)
+    local list = type(p.questions) == 'table' and p.questions or {}
+    local fields, details = {}, {}
+    for _, q in ipairs(list) do
+        local options = type(q.options) == 'table' and q.options or {}
+        local label = tostring(q.header or q.id)
+        ---@type boomer.Field
+        local f = {
+            id = tostring(q.id),
+            label = label,
+            prompt = tostring(q.question or label),
+            optional = true,
+            secret = q.isSecret == true,
+        }
+        if #options > 0 then
+            f.choices, f.other = {}, q.isOther == true
+            for _, o in ipairs(options) do
+                local desc = type(o.description) == 'string' and o.description ~= ''
+                f.choices[#f.choices + 1] = {
+                    label = tostring(o.label),
+                    value = { tostring(o.label) },
+                    desc = desc and o.description or nil,
+                }
+            end
+        end
+        fields[#fields + 1] = f
+        details[#details + 1] = label .. ': ' .. f.prompt
+    end
+    return {
+        title = #fields == 1 and fields[1].prompt or (#fields .. ' questions'),
+        details = #fields == 1 and {} or details,
+        fields = fields,
+        deny = { answers = vim.empty_dict() },
+        submit = function(values)
+            local answers = vim.empty_dict()
+            for _, f in ipairs(fields) do
+                local v = values[f.id]
+                if type(v) == 'string' then
+                    v = f.choices and { 'None of the above', 'user_note: ' .. v }
+                        or { 'user_note: ' .. v }
+                end
+                answers[f.id] = { answers = v or {} }
+            end
+            return { answers = answers }
+        end,
+    }
+end
+
+-- Whether an MCP approval's `_meta.persist` (a string or a list) offers
+-- remembering it for `mode`.
+local function persists(meta, mode)
+    local persist = meta.persist
+    if type(persist) == 'table' then
+        return vim.list_contains(persist, mode)
+    end
+    return persist == mode
+end
+
+-- An MCP tool call's arguments as "name: value" lines: `tool_params_display`
+-- ({ name, display_name?, value }) or else `tool_params`, by name.
+local function tool_params(meta)
+    local params = {}
+    if type(meta.tool_params_display) == 'table' then
+        for _, d in ipairs(meta.tool_params_display) do
+            if type(d) == 'table' and type(d.name) == 'string' and d.value ~= nil then
+                local name = type(d.display_name) == 'string' and d.display_name or d.name
+                params[#params + 1] = { name = name, value = d.value }
+            end
+        end
+    end
+    if #params == 0 and type(meta.tool_params) == 'table' then
+        for name, value in pairs(meta.tool_params) do
+            params[#params + 1] = { name = tostring(name), value = value }
+        end
+        table.sort(params, function(a, b)
+            return a.name < b.name
+        end)
+    end
+    return vim.tbl_map(function(param)
+        local v = param.value
+        v = type(v) == 'string' and vim.trim(v:gsub('%s+', ' ')) or vim.json.encode(v)
+        return param.name .. ': ' .. v
+    end, params)
+end
+
+-- An MCP server's elicitation (mcpServer/elicitation/request) as a question,
+-- or nil and why. A form without fields asks to allow the request, as Codex
+-- asks before an MCP tool call (`_meta.codex_approval_kind`); denying a tool
+-- call cancels it, as the Codex TUI does. Only form mode is supported.
+local function mcp_elicitation(p)
+    local server = tostring(p.serverName or 'MCP server')
+    if p.mode ~= 'form' then
+        return nil,
+            ('%s: unsupported elicitation mode %s, declined'):format(server, tostring(p.mode))
+    end
+    local message = type(p.message) == 'string' and p.message or 'Question'
+    local fields, err = util.form(message, p.requestedSchema)
+    if not fields then
+        return nil, ('%s: %s, declined'):format(server, err)
+    end
+    local req = {
+        title = message,
+        details = { 'server: ' .. server },
+        deny = { action = 'decline' },
+        cancel = { action = 'cancel' },
+    }
+    if #fields > 0 then
+        req.fields = fields
+        req.submit = function(values)
+            return { action = 'accept', content = util.content(fields, values) }
+        end
+        return req
+    end
+    local meta = type(p._meta) == 'table' and p._meta or {}
+    req.choices = { { label = 'Allow', result = { action = 'accept' } } }
+    if persists(meta, 'session') then
+        req.choices[#req.choices + 1] = {
+            label = 'Allow for this session',
+            result = { action = 'accept', _meta = { persist = 'session' } },
+        }
+    end
+    if persists(meta, 'always') then
+        req.choices[#req.choices + 1] = {
+            label = 'Always allow',
+            result = { action = 'accept', _meta = { persist = 'always' } },
+        }
+    end
+    if meta.codex_approval_kind == 'mcp_tool_call' then
+        vim.list_extend(req.details, tool_params(meta))
+        req.deny = { action = 'cancel', _meta = { codex_approval_cancellation_reason = 'user' } }
+    end
+    return req
+end
+
+-- Approval requests and questions outside the current turn are denied
+-- without asking. An MCP elicitation that cannot be shown is declined.
 function Codex:server_request(method, p, reply, id)
-    local req = approval(method, p)
+    local req, err
+    if method == 'item/tool/requestUserInput' then
+        req = user_input(p)
+    elseif method == 'mcpServer/elicitation/request' then
+        req, err = mcp_elicitation(p)
+        if not req then
+            self.on.error(err)
+            reply(nil, { action = 'decline' })
+            return
+        end
+    else
+        req = approval(method, p)
+    end
     if not req then
         reply({ code = -32601, message = 'Method not supported: ' .. method })
         return
     end
     if p.threadId ~= self.session or not self.turn then
-        reply(nil, req.deny)
+        reply(nil, req.cancel or req.deny)
         return
     end
     if method == 'item/fileChange/requestApproval' then
