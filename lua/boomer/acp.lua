@@ -5,7 +5,8 @@
 -- notifications stream text, tool calls and status meanwhile. Settings are the
 -- agent's session config options (plus legacy session modes and models),
 -- changed on the agent immediately. Agents ask questions with form-mode
--- elicitation/create. Implements the client interface described in
+-- elicitation/create. Prompts join a running turn with _session/steering if
+-- the agent offers it. Implements the client interface described in
 -- boomer.init.
 local adapter = require('boomer.adapter')
 local util = require('boomer.util')
@@ -13,6 +14,7 @@ local M = {}
 
 ---@class boomer.Acp : boomer.Adapter
 ---@field caps table agentCapabilities from initialize.
+---@field steers? boolean The agent advertised _session/steering.
 ---@field options? table[] The session's configOptions, as last reported.
 ---@field modes? table Legacy session modes: { currentModeId, availableModes }.
 ---@field models? table Legacy session models: { currentModelId, availableModels }.
@@ -47,6 +49,10 @@ function M.start(profile, on, cb)
             e = { message = 'unsupported ACP version ' .. tostring(r.protocolVersion) }
         end
         self.caps = not e and r.agentCapabilities or {}
+        -- _session/steering, an extension shared by Copilot CLI (1.0.125 or
+        -- later), codex-acp and claude-agent-acp.
+        local meta = not e and type(r._meta) == 'table' and r._meta or {}
+        self.steers = type(meta.steering) == 'table' and meta.steering.supported == true
         cb(e)
     end)
     return self
@@ -321,6 +327,36 @@ function Acp:prompt(text, cb)
         end,
         false
     )
+end
+
+-- Add text to the running turn with _session/steering. With idleBehavior
+-- promptRequired, an agent with no turn to take it leaves it to the client to
+-- send as a prompt (cb(nil, false)) instead of starting a turn of its own.
+function Acp:steer(text, cb)
+    if not self.steers or not self.turn then
+        return false
+    end
+    self.rpc:request('_session/steering', {
+        sessionId = self.session,
+        prompt = { { type = 'text', text = text } },
+        _meta = { steering = { idleBehavior = 'promptRequired' } },
+    }, function(err, r)
+        local outcome = type(r) == 'table' and r.outcome
+        if err then
+            cb(err)
+        elseif outcome == 'promptRequired' then
+            cb(nil, false)
+        elseif outcome == 'injected' or outcome == 'startedNewTurn' then
+            -- startedNewTurn should not follow promptRequired, but the agent
+            -- has the prompt either way: never send it again.
+            cb(nil, true)
+        elseif outcome == 'failed' then
+            cb({ message = 'the agent could not take it' })
+        else
+            cb({ message = 'unexpected answer: ' .. vim.inspect(outcome) })
+        end
+    end)
+    return true
 end
 
 -- The spec requires pending permission requests to be answered as cancelled.

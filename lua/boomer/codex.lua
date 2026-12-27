@@ -4,8 +4,9 @@
 -- turn/completed. Model, effort, collaboration mode and permission preset are
 -- staged locally and sent with the next turn/start, which is how the Codex TUI
 -- does it. Collaboration modes (plan mode) and questions
--- (item/tool/requestUserInput) need the experimental API. Implements the
--- client interface described in boomer.init.
+-- (item/tool/requestUserInput) need the experimental API. Prompts join a
+-- running turn with turn/steer. Implements the client interface described in
+-- boomer.init.
 local adapter = require('boomer.adapter')
 local util = require('boomer.util')
 local M = {}
@@ -22,7 +23,7 @@ local M = {}
 ---@field current_permissions? string Preset matching the thread's policies, or 'custom'.
 ---@field title? string
 ---@field limits? boomer.Limits Account rate limits, merged from reads and updates.
----@field turn? { cb: fun(err: table?, status: string?), id: string?, cancel: function?, interrupting: boolean? }
+---@field turn? { cb: fun(err: table?, status: string?), id: string?, cancel: function?, interrupting: boolean?, steers: { text: string, cb: function }[]? }
 ---@field changes table<string, table[]> Latest changes of the turn's fileChange items, by item ID.
 ---@field shown table<string, boolean> fileChange items whose diff was shown.
 local Codex = adapter.class()
@@ -352,15 +353,65 @@ function Codex:compact(cb)
 end
 
 -- The turn ID comes from the turn/start response or turn/started, whichever
--- is first. turn/interrupt needs it, so a cancel requested earlier waits here.
+-- is first. turn/interrupt and turn/steer need it, so a cancel or steers
+-- requested earlier wait here.
 function Codex:started(id)
     local turn = self.turn
     if turn and type(id) == 'string' and not turn.id then
         turn.id = id
+        local steers = turn.steers or {}
+        turn.steers = nil
+        for _, s in ipairs(steers) do
+            self:steer(s.text, s.cb)
+        end
         if turn.cancel then
             self:cancel(turn.cancel)
         end
     end
+end
+
+-- Answer the steers waiting for the turn's ID: not joined.
+local function drop_steers(turn)
+    local steers = turn and turn.steers or {}
+    if turn then
+        turn.steers = nil
+    end
+    for _, s in ipairs(steers) do
+        s.cb(nil, false)
+    end
+end
+
+-- A turn that ends before its ID is known leaves its waiting steers to be
+-- sent as prompts.
+function Codex:finish(err, status)
+    local turn = self.turn
+    getmetatable(Codex).finish(self, err, status)
+    drop_steers(turn)
+end
+
+-- Add text to the running turn. cb(nil, false) if the turn ended first.
+function Codex:steer(text, cb)
+    local turn = self.turn
+    if not turn then
+        return false
+    elseif not turn.id then
+        turn.steers = turn.steers or {}
+        table.insert(turn.steers, { text = text, cb = cb })
+        return true
+    end
+    self.rpc:request('turn/steer', {
+        threadId = self.session,
+        input = { { type = 'text', text = text, text_elements = {} } },
+        expectedTurnId = turn.id,
+    }, function(err)
+        local msg = err and err.message or ''
+        if msg:find('^no active turn') or msg:find('^expected active turn id') then
+            cb(nil, false)
+        else
+            cb(err, not err)
+        end
+    end)
+    return true
 end
 
 -- Interrupt the turn; it ends with turn/completed (status "interrupted").
@@ -372,6 +423,7 @@ function Codex:cancel(cb)
     end
     turn.cancel = cb or function() end
     self:settle_requests()
+    drop_steers(turn)
     if turn.id and not turn.interrupting then
         turn.interrupting = true
         self.rpc:request(
