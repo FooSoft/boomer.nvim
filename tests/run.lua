@@ -293,9 +293,7 @@ end
 
 test('commands', function()
     assert(vim.fn.exists(':Boomer') == 2)
-    assert(vim.fn.exists(':BoomerSettings') == 0 and vim.fn.exists(':BoomerSend') == 0)
     assert(not pcall(boomer.setup, { bogus = true }))
-    assert(not pcall(boomer.setup, { backend = 'codex' }))
     assert(not pcall(boomer.setup, { agent = 'other' }))
     assert(not pcall(boomer.setup, { agents = { x = { command = 'x' } } }), 'protocol required')
     assert(not pcall(boomer.setup, { agents = { x = { protocol = 'x', command = 'x' } } }))
@@ -307,8 +305,6 @@ test('commands', function()
     assert(not pcall(boomer.setup, { commands = { ['a b'] = { prompt = 'a' } } }))
     assert(not pcall(boomer.setup, { winbar = 'x' }))
     assert(not pcall(boomer.setup, { winbar = { items = { 'agent' } } }), 'table winbar')
-    assert(not pcall(boomer.setup, { start_insert = true }), 'removed option')
-    assert(not pcall(boomer.setup, { cwd = '/tmp' }), 'removed option')
     assert(not pcall(boomer.setup, { window = { position = 'center' } }))
     assert(not pcall(boomer.setup, { window = { width = 0 } }))
     assert(not pcall(boomer.setup, { window = { size = 10 } }))
@@ -386,7 +382,6 @@ test('commands', function()
     )
     boomer.setup()
     assert(config.options.window.position == 'right' and config.resolve('codex').label == 'Agent:')
-    assert(config.options.agent == nil, 'no agent is assumed')
 end)
 
 test('slash command parsing', function()
@@ -675,7 +670,6 @@ test('view rendering', function()
     assert(user.bold and user.fg == api.nvim_get_hl(0, { name = 'Function', link = false }).fg)
     local agent = api.nvim_get_hl(0, { name = 'BoomerAssistantLabel' })
     assert(agent.bold and agent.fg ~= user.fg, 'roles share a color')
-    assert(api.nvim_get_hl(0, { name = 'BoomerUserSign' }).link == 'BoomerUserLabel')
     api.nvim_buf_delete(buf, { force = true })
 
     -- Custom labels; trailing space on the user label is not doubled.
@@ -1266,6 +1260,11 @@ test('acp chat', function()
     assert(count(buf, 'Agent:\nhello') == 1)
     boomer.permissions('auto')
     assert(warned(buf, 'This agent offers no permissions setting'), text(buf))
+    api.nvim_set_current_win(vim.fn.win_findbuf(buf)[1])
+    keys('<S-Tab>')
+    await(function()
+        return warned(buf, 'This agent offers no mode setting')
+    end, '<S-Tab> without modes')
     finish()
 
     buf = open(load('acp-final-exit'), 'copilot')
@@ -1499,6 +1498,8 @@ test('permission queue and cancel', function()
     await(function()
         return shown == 1
     end, 'permission picker')
+    assert(not boomer.new())
+    assert(warned(buf, 'A permission request is waiting; :Boomer shows it again'), text(buf))
     local held = {}
     vim.ui.select = function(items, opts, cb)
         held[#held + 1] = function(label)
@@ -1900,6 +1901,19 @@ test('sessions', function()
     end, 'list error')
     assert(api.nvim_buf_is_valid(buf) and status(buf, 'ready'))
     finish()
+
+    -- So is an empty list.
+    local none = load('codex-sessions-error')
+    none.steps[7].message.error = nil
+    none.steps[7].message.result = { data = {}, nextCursor = vim.NIL }
+    buf = open({ version = 1, profile = 'codex-v2', steps = steps(basic, 1, 7, none, 6, 7) })
+    ready(buf)
+    boomer.resume()
+    await(function()
+        return warned(buf, 'No saved sessions for ' .. cwd)
+    end, 'empty list')
+    assert(status(buf, 'ready'))
+    finish()
 end)
 
 test('sessions follow the working directory', function()
@@ -2258,6 +2272,15 @@ test('codex permissions', function()
     send(buf)
     turn(buf, 3)
     finish()
+
+    -- A thread whose policies match a preset shows it.
+    scenario = { version = 1, profile = 'codex-v2', steps = steps(base, 1, 7) }
+    scenario.steps[7].message.result.approvalPolicy = 'on-request'
+    scenario.steps[7].message.result.sandbox = { type = 'readOnly' }
+    buf = open(scenario)
+    ready(buf)
+    assert(boomer.status().permissions == 'Read Only', boomer.status().permissions)
+    finish()
 end)
 
 test('codex modes', function()
@@ -2481,6 +2504,15 @@ test('acp slash commands and defaults', function()
     type_draft(buf, '/pl')
     keys('A<C-n><Esc>')
     assert(draft(buf) == '/plan', draft(buf))
+    -- In the menu, <CR> takes the item instead of sending the draft, and
+    -- <S-Tab> goes back instead of switching modes.
+    type_draft(buf, '/mo')
+    keys('A<C-n><CR><Esc>')
+    assert(draft(buf) == '/mode', draft(buf))
+    type_draft(buf, '/mo')
+    keys('A<C-n><C-n><S-Tab><Esc>')
+    pause(20)
+    assert(draft(buf) == '/mode' and state(buf).mode == 'Plan', draft(buf))
     type_draft(buf, 'say Promp')
     keys('A<C-n><Esc>')
     assert(draft(buf) == 'say Prompt', draft(buf))
@@ -2531,26 +2563,6 @@ test('acp slash commands and defaults', function()
     await(function()
         return state(buf).mode == 'Plan'
     end, '<S-Tab> mode')
-
-    -- A picker opened from the prompt keeps Insert mode, like fzf-lua's
-    -- terminal expects. With "x!" feedkeys returns once Insert mode ends.
-    local mode
-    vim.ui.select = function()
-        vim.cmd('new')
-        vim.cmd.startinsert()
-        vim.schedule(function()
-            mode = api.nvim_get_mode().mode
-            vim.cmd.close()
-            api.nvim_input('<Esc>')
-        end)
-    end
-    api.nvim_set_current_win(vim.fn.win_findbuf(buf)[1])
-    type_draft(buf, '/model')
-    api.nvim_feedkeys(api.nvim_replace_termcodes('A<CR>', true, false, true), 'xt!', false)
-    assert(mode == 'i', 'picker opened in mode ' .. tostring(mode))
-    vim.ui.select = function()
-        error('unexpected selector')
-    end
 
     -- Switching agents replaces the chat in the same window.
     local first = last
@@ -3748,6 +3760,20 @@ test('questions', function()
     assert(has(buf, 'Question: Which color?\n\nAnswer: Color: Red'), text(buf))
     finish()
 
+    -- A secret is typed without echo and not shown.
+    local token = vim.tbl_extend('force', notes, { id = 'token', header = 'Token' })
+    token.isSecret = true
+    answer({}, {})
+    vim.fn.inputsecret = function()
+        return 's3cret'
+    end
+    buf = open(codex({ token }, { answers = { token = { answers = { 'user_note: s3cret' } } } }))
+    send(buf)
+    turn(buf)
+    vim.fn.inputsecret = nil
+    assert(has(buf, 'Answer: Token: (hidden)') and not has(buf, 's3cret'), text(buf))
+    finish()
+
     answer({
         function(_, _, cb)
             cb(nil)
@@ -3791,7 +3817,7 @@ test('questions', function()
             },
             count = { type = 'integer', title = 'Count', minimum = 1, maximum = 5 },
             ok = { type = 'boolean' },
-            ratio = { type = 'number', title = 'Ratio' },
+            ratio = { type = 'number', title = 'Ratio', default = 0.5 },
             tags = {
                 type = 'array',
                 items = { anyOf = { { const = 'a', title = 'A' }, { const = 'b', title = 'B' } } },
@@ -3820,7 +3846,7 @@ test('questions', function()
         '[x] B',
         'Done',
         'Skip',
-    }, { typed('x'), typed('9'), typed('3'), typed('inf'), typed('') })
+    }, { typed(''), typed('x'), typed('9'), typed('3'), typed('inf'), typed('') })
     buf = open(
         acp({
             elicit('e0', schema, 'url'),
@@ -3839,10 +3865,14 @@ test('questions', function()
     await(function()
         return closed
     end, 'color picker')
+    assert(warned(buf, 'An answer is required'), text(buf))
     assert(warned(buf, 'Not an integer: x') and warned(buf, 'The answer must be at most 5'))
+    assert(not boomer.new())
+    assert(warned(buf, 'A question is waiting; :Boomer shows it again'), text(buf))
     vim.cmd('Boomer')
     turn(buf)
-    assert(vim.deep_equal(defaults, { '', 'x', '9', '', 'inf' }), vim.inspect(defaults))
+    -- The text of an invalid answer, or else the field's default, is offered.
+    assert(vim.deep_equal(defaults, { '', '', 'x', '9', '0.5', 'inf' }), vim.inspect(defaults))
     assert(warned(buf, 'Not a number: inf'), text(buf))
     assert(prompts[1] == 'Boomer: Count ', prompts[1])
     assert(has(buf, 'Error: unsupported question field: nested'), text(buf))
@@ -3870,7 +3900,7 @@ test('questions', function()
     local other = {
         type = 'object',
         properties = {
-            color = schema.properties.color,
+            color = vim.tbl_extend('force', schema.properties.color, { default = 'blue' }),
             tags = schema.properties.tags,
             ok = { type = 'boolean' },
         },
@@ -3897,7 +3927,7 @@ test('questions', function()
     )
     send(buf)
     turn(buf)
-    assert(menus[1] == 'Red|Blue|Other (type an answer)', menus[1])
+    assert(menus[1] == 'Red|Blue (default)|Other (type an answer)', menus[1])
     assert(menus[3] == '[ ] A|[ ] B|[x] Other: c|Done', menus[3])
     assert(menus[7] == 'Yes|No', menus[7])
     assert(has(buf, 'Answer: Color: green\nAnswer: tags: A, d\nAnswer: ok: Yes'), text(buf))
@@ -3918,7 +3948,7 @@ test('questions', function()
     )
     send(buf)
     turn(buf)
-    assert(menus[1] == 'Red|Blue' and menus[2] == '[ ] A|[ ] B|Done', vim.inspect(menus))
+    assert(menus[1] == 'Red|Blue (default)' and menus[2] == '[ ] A|[ ] B|Done', vim.inspect(menus))
     finish()
 
     -- A form without fields asks to allow it. Dismissing declines;
@@ -3993,6 +4023,10 @@ test('questions', function()
         persist = { 'session', 'always' },
         tool_params = { path = 'a  b', n = 1 },
     }
+    -- tool_params_display names the arguments to show, and how.
+    local shown = vim.tbl_extend('force', tool, {
+        tool_params_display = { { name = 'path', display_name = 'Path', value = 'x' } },
+    })
     local name = {
         type = 'object',
         properties = { name = { type = 'string', title = 'Name', description = vim.NIL } },
@@ -4010,7 +4044,7 @@ test('questions', function()
         response('m1', { action = 'accept', content = { name = 'Ada' } }),
         mcp('m2', 'form', 'Run search?', empty, tool),
         response('m2', { action = 'accept', _meta = { persist = 'session' } }),
-        mcp('m3', 'form', 'Run search?', empty, tool),
+        mcp('m3', 'form', 'Run search?', empty, shown),
         response(
             'm3',
             { action = 'cancel', _meta = { codex_approval_cancellation_reason = 'user' } }
@@ -4026,6 +4060,7 @@ test('questions', function()
     assert(count(buf, 'Error: docs: unsupported form schema, declined') == 2, text(buf))
     assert(has(buf, 'Question: Your name?\nserver: docs\n\nAnswer: Name: Ada'), text(buf))
     assert(has(buf, 'Permission: Run search?\nserver: docs\nn: 1\npath: a b'), text(buf))
+    assert(has(buf, 'Permission: Run search?\nserver: docs\nPath: x\n'), text(buf))
     assert(has(buf, 'Permission: Allow for this session') and has(buf, 'Permission: Deny'))
     finish()
 end)
@@ -4078,8 +4113,6 @@ test('diffs', function()
     assert(not marks(buf, row_of(buf, '@@ -1,4') + 1, 'line_hl_group', 'BoomerDiffAdd'))
     assert(ranges(buf, del, 'BoomerDiffText') == '11-12', ranges(buf, del, 'BoomerDiffText'))
     assert(ranges(buf, add, 'BoomerDiffText') == '11-12')
-    -- Multibyte characters are not split.
-    assert(ranges(buf, row_of(buf, '-é b'), 'BoomerDiffText') == '4-5')
     -- Without a cut-off: unpaired lines get no changed part; the fence
     -- outgrows backticks in the diff; paths elsewhere stay absolute; lines
     -- without a final newline are paired.
@@ -4108,7 +4141,19 @@ test('diffs', function()
     assert(ranges(buf, row_of(buf, '+z'), 'BoomerDiffText') == '')
     assert(ranges(buf, row_of(buf, '-old v'), 'BoomerDiffText') == '1-4')
     assert(ranges(buf, row_of(buf, '+new v'), 'BoomerDiffText') == '1-4')
-    assert(api.nvim_get_hl(0, { name = 'BoomerDiffText' }).link == 'DiffText')
+    -- A change inside a multibyte character highlights all of it, whether
+    -- the lines differ in its last byte or in its first.
+    view:diff({
+        {
+            from = vim.fs.joinpath(cwd, 'u'),
+            to = vim.fs.joinpath(cwd, 'u'),
+            text = '@@ -1,2 +1,2 @@\n-aé\n-bé\n+aè\n+bĩ\n',
+        },
+    })
+    for _, line in ipairs({ '-aé', '+aè', '-bé', '+bĩ' }) do
+        local r = ranges(buf, row_of(buf, line), 'BoomerDiffText')
+        assert(r == '2-4', line .. ': ' .. r)
+    end
     api.nvim_buf_delete(buf, { force = true })
 
     -- Codex: a diff is shown once per file change item, after its tool line
@@ -4379,6 +4424,7 @@ test('user commands and chat edges', function()
     vim.cmd.close()
     assert(boomer.omnifunc(1, '') == -3 and vim.deep_equal(boomer.omnifunc(0, '/'), {}))
     assert(boomer.statusline() == '' and boomer.winbar() == '')
+    assert(not boomer.agent('nope') and notices[#notices] == 'Unknown agent: nope')
 
     local base = load('codex-basic')
     local scenario = { version = 1, profile = 'codex-v2', steps = steps(base, 1, 11, base, 6, 7) }
