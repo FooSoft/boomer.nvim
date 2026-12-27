@@ -98,18 +98,21 @@ draft, <S-CR> does the same for the next queued prompt.
   `Question:` lines and answered one field at a time: with |vim.ui.select()|
   if the field has choices, else with |vim.ui.input()| (|inputsecret()| for
   secrets, where an empty answer counts as dismissing it). Choices may be
-  followed by "Other (type an answer)", which asks for text, and "Skip" for an
-  optional field; Enter on an empty optional input skips it too. A field
-  taking several choices lists them as `[x]` or `[ ]`; picking one toggles it,
-  and "Done" accepts them. An invalid answer (such as a number out of range)
-  warns and asks again. The answers are written as `Answer:` lines. Dismissing
-  a picker or input declines the whole question (`Answer: declined`), and
-  CTRL-C cancels it with the turn. If a picker closes without an answer,
-  `:Boomer` goes on with that field. A form without fields, such as Codex's
-  approval of an MCP tool call (whose arguments are listed), is a permission
-  request instead. Other kinds of request from an MCP server, such as opening
-  a URL, are declined with an error. Questions are only shown during a turn;
-  one asked at another time is refused.
+  followed by "Other (type an answer)", which asks for text (for Codex if the
+  question allows it, and for ACP agents whose profile sets `other_answers`,
+  such as `copilot`), and "Skip" for an optional field; Enter on an empty
+  optional input skips it too. A field taking several choices lists them as
+  `[x]` or `[ ]`; picking one toggles it, and "Done" accepts them; there
+  "Other" asks for one more value, shown as `[x] Other: text`, and an empty
+  answer unmarks it. An invalid answer (such as a number out of range) warns
+  and asks again. The answers are written as `Answer:` lines. Dismissing a
+  picker or input declines the whole question (`Answer: declined`), and CTRL-C
+  cancels it with the turn. If a picker closes without an answer, `:Boomer`
+  goes on with that field. A form without fields, such as Codex's approval of
+  an MCP tool call (whose arguments are listed), is a permission request
+  instead. Other kinds of request from an MCP server, such as opening a URL,
+  are declined with an error. Questions are only shown during a turn; one
+  asked at another time is refused.
 - If the agent exits, the chat shows the exit code and the end of its stderr.
 - Errors (`Error: ...`) and warnings (`Warning: ...`, such as a command that
   cannot run now) are written into the transcript. While the chat is hidden
@@ -456,6 +459,9 @@ same name (`args` is replaced, not appended). Profile fields:
   mode          Mode for new sessions, such as `plan`.
   options       Table of ACP session config option IDs to values, applied
                 to new sessions.
+  other_answers `true` if the ACP agent takes typed answers to questions
+                with choices: they get "Other (type an answer)"
+                (|boomer-questions|). Set for `copilot`.
   label         Label of the agent's messages, such as `'Copilot:'`;
                 defaults to `labels.agent`.
 

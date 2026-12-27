@@ -16,6 +16,7 @@
 ---@field effort? string Default reasoning effort for new sessions.
 ---@field mode? string Default mode for new sessions.
 ---@field options table<string, any> ACP config option defaults for new sessions.
+---@field other_answers? boolean The ACP agent takes typed answers to questions with choices.
 
 local M = {}
 
@@ -25,7 +26,13 @@ M.protocols = { codex = 'boomer.codex', acp = 'boomer.acp' }
 -- ACP commands follow the ACP registry (agentclientprotocol.com/registry) where listed.
 local builtin = {
     codex = { protocol = 'codex', command = 'codex', args = {} },
-    copilot = { protocol = 'acp', command = 'copilot', args = { '--acp', '--stdio' } },
+    -- Copilot's ask_user takes an answer outside the listed choices.
+    copilot = {
+        protocol = 'acp',
+        command = 'copilot',
+        args = { '--acp', '--stdio' },
+        other_answers = true,
+    },
     auggie = { protocol = 'acp', command = 'auggie', args = { '--acp' } },
     claude = { protocol = 'acp', command = 'claude-agent-acp', args = {} },
     cline = { protocol = 'acp', command = 'cline', args = { '--acp' } },
@@ -119,6 +126,7 @@ local agent_fields = {
     effort = 'string',
     mode = 'string',
     options = 'table',
+    other_answers = 'boolean',
     label = non_empty,
 }
 

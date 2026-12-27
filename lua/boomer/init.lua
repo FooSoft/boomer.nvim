@@ -37,6 +37,7 @@
 ---@field shown? table<string, string> Answer labels so far (kept by the chat).
 ---@field at? integer Index of the field to answer next (kept by the chat).
 ---@field marks? table<integer, boolean> Choices marked in a `multi` field (kept by the chat).
+---@field typed? string Other answer of a `multi` field (kept by the chat).
 ---@field draft? string Invalid text typed, to edit (kept by the chat).
 ---@field gen? integer Picker generation (kept by the chat).
 
@@ -49,7 +50,7 @@
 ---@field prompt string The picker's or input's prompt.
 ---@field choices? { label: string, value: any, desc: string? }[]
 ---@field multi? boolean Several choices may be picked.
----@field other? boolean An extra choice is answered by typing.
+---@field other? boolean An extra choice is answered by typing (one more value if `multi`).
 ---@field input? 'string'|'number'|'integer' What is typed (default string).
 ---@field secret? boolean Typed without echo.
 ---@field optional? boolean May be skipped.
@@ -566,7 +567,7 @@ function question(c, req)
     -- Store the field's value (nil skips it) and go on with the next field.
     local function answered(value, shown)
         req.values[field.id], req.shown[field.id] = value, shown
-        req.at, req.marks, req.draft = req.at + 1, nil, nil
+        req.at, req.marks, req.typed, req.draft = req.at + 1, nil, nil, nil
         question(c, req)
     end
     -- Ask the field again after warning why.
@@ -616,12 +617,28 @@ function question(c, req)
                 index = i,
             }
         end
+        if field.other then
+            items[#items + 1] = {
+                label = req.typed and ('[x] Other: ' .. req.typed) or '[ ] Other (type an answer)',
+                other = true,
+            }
+        end
         items[#items + 1] = { label = 'Done', done = true }
         return ui_select(
             items,
             { prompt = prompt },
             handle(function(item)
-                if not item.done then
+                if item.other then
+                    -- An empty answer unmarks it.
+                    return ui_input(
+                        { prompt = prompt .. ' ', default = req.typed },
+                        handle(function(text)
+                            req.typed = text ~= '' and text or nil
+                            question(c, req)
+                        end),
+                        wanted
+                    )
+                elseif not item.done then
                     req.marks[item.index] = not req.marks[item.index]
                     return question(c, req)
                 end
@@ -630,6 +647,9 @@ function question(c, req)
                     if req.marks[i] then
                         values[#values + 1], labels[#labels + 1] = choice.value, choice.label
                     end
+                end
+                if req.typed then
+                    values[#values + 1], labels[#labels + 1] = req.typed, req.typed
                 end
                 if #values == 0 and field.optional then
                     return answered(nil, nil)

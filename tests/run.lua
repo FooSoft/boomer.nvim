@@ -3765,6 +3765,70 @@ test('questions', function()
     )
     finish()
 
+    -- With other_answers (as for Copilot), string choices also take typed
+    -- text: as the answer, or one more value of a multi field, unmarked by
+    -- an empty answer. Booleans, and other profiles, have no Other.
+    local menus = {}
+    local function choose(label)
+        return function(items, opts, cb)
+            menus[#menus + 1] = table.concat(vim.tbl_map(opts.format_item, items), '|')
+            pick(label)(items, opts, cb)
+        end
+    end
+    local other = {
+        type = 'object',
+        properties = {
+            color = schema.properties.color,
+            tags = schema.properties.tags,
+            ok = { type = 'boolean' },
+        },
+        required = { 'color', 'tags', 'ok' },
+    }
+    answer({
+        choose('Other'),
+        choose('[ ] Other'),
+        choose('[x] Other: c'),
+        choose('[ ] Other'),
+        choose('[ ] A'),
+        choose('Done'),
+        choose('Yes'),
+    }, { 'green', 'c', '', 'd' })
+    buf = open(
+        acp({
+            elicit('e1', other),
+            response('e1', {
+                action = 'accept',
+                content = { color = 'green', tags = { 'a', 'd' }, ok = true },
+            }),
+        }),
+        'copilot'
+    )
+    send(buf)
+    turn(buf)
+    assert(menus[1] == 'Red|Blue|Other (type an answer)', menus[1])
+    assert(menus[3] == '[ ] A|[ ] B|[x] Other: c|Done', menus[3])
+    assert(menus[7] == 'Yes|No', menus[7])
+    assert(has(buf, 'Answer: Color: green\nAnswer: tags: A, d\nAnswer: ok: Yes'), text(buf))
+    finish()
+
+    menus = {}
+    answer({ choose('Red'), choose('[ ] B'), choose('Done'), choose('No') }, {})
+    buf = open(
+        acp({
+            elicit('e1', other),
+            response('e1', {
+                action = 'accept',
+                content = { color = 'red', tags = { 'b' }, ok = false },
+            }),
+        }),
+        'copilot',
+        { agents = { copilot = { other_answers = false } } }
+    )
+    send(buf)
+    turn(buf)
+    assert(menus[1] == 'Red|Blue' and menus[2] == '[ ] A|[ ] B|Done', vim.inspect(menus))
+    finish()
+
     -- A form without fields asks to allow it. Dismissing declines;
     -- cancelling the turn cancels.
     answer({

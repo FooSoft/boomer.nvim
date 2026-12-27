@@ -379,11 +379,15 @@ end
 
 -- An elicitation/create form as a question (a boomer.Permission with
 -- fields), or nil and why. A form without fields asks to allow the request.
-local function form_question(p)
+-- With `other`, fields with string choices also take a typed answer.
+local function form_question(p, other)
     local message = type(p.message) == 'string' and p.message or 'Question'
     local fields, err = util.form(message, p.requestedSchema)
     if not fields then
         return nil, err
+    end
+    for _, f in ipairs(fields) do
+        f.other = other and f.choices ~= nil and type(f.choices[1].value) == 'string' or nil
     end
     local req = {
         title = message,
@@ -424,7 +428,7 @@ function Acp:elicit(p, reply, id)
         reply(nil, { action = 'cancel' })
         return
     end
-    local req, err = form_question(p)
+    local req, err = form_question(p, self.profile.other_answers)
     if not req then
         self.on.error(err)
         reply({ code = -32602, message = err })
