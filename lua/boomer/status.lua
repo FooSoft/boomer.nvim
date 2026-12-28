@@ -13,7 +13,7 @@
 ---@field model? string
 ---@field effort? string
 ---@field mode? string
----@field permissions? string Permission preset label (Codex).
+---@field permissions? string Preset label (Codex), or an ACP agent's permissions setting.
 ---@field context? { used: number?, size: number? } Tokens in the context window.
 ---@field tokens? { total: number?, input: number?, output: number? } Session totals (Codex).
 ---@field cost? { amount: number?, currency: string? }

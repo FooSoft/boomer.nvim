@@ -156,8 +156,9 @@ the draft.
                         Run {command}, one of the commands below, such as
                         `:Boomer /model`, which opens the model picker.
                         Commands need a chat (`/new`, `/resume` and `/agent`
-                        start one). Commands and their arguments complete
-                        with |cmdline-completion|; prompt text does not.
+                        start one; `/help` opens this help without one).
+                        Commands and their arguments complete with
+                        |cmdline-completion|; prompt text does not.
 
                                                         *boomer-selection*
 :[range]Boomer [{text}] Add lines [range] of the current buffer, as Neovim
@@ -199,10 +200,11 @@ their arguments. The chat buffer's 'complete' option starts with `o`, so
 
 Saved sessions are not completed; `/resume` without an ID picks one.
 
-Commands that take an argument open a |vim.ui.select()| picker without one;
-dismissing the picker does nothing (but see |boomer-/resume|). Commands
-shown without an argument below (`/new`, `/usage`, `/help`, `/cancel`,
-`/close`) warn if given one, and keep a typed draft.
+Commands that take an argument, except `/compact`, open a |vim.ui.select()|
+picker without one; dismissing the picker does nothing (but see
+|boomer-/resume|). Commands shown without an argument below (`/new`,
+`/usage`, `/help`, `/cancel`, `/close`) warn if given one, and keep a typed
+draft.
 
                                                 *boomer-command-results*
 A command that runs is shown as the user's message, as typed and with the
@@ -259,7 +261,8 @@ line is not shown. Plain |:Boomer| writes no result.
         choices in its hint complete the argument, and without one a picker
         offers them. Copilot offers `default`, `assisted`, `allow-all`
         (approve every tool, path and URL request for this session) and
-        `show`. Otherwise the command is not available.
+        `show`. Otherwise an ACP agent's permissions setting is changed, if
+        it has one; else the command is not available.
 
 /resume [{id}]                                          *boomer-/resume*
         Load a saved session for Neovim's current working directory, which
@@ -299,6 +302,7 @@ line is not shown. Plain |:Boomer| writes no result.
 
 /help                                                   *boomer-/help*
         List the available commands, including user and agent commands.
+        Without a chat, opens this help.
 
 /cancel                                         *boomer-/cancel* *boomer-cancel*
         Cancel the active turn and put the queued prompts back into the
@@ -321,7 +325,8 @@ Boomer warns and keeps the draft.
 4. CONFIGURATION                                               *boomer-config*
 
                                                         *boomer.setup()*
-Calling `setup()` is optional. Options apply to the next chat; an invalid
+Calling `setup()` is optional. Options apply to the next chat, except
+`commands` and a `winbar` function, which take effect at once; an invalid
 option raises an error. Defaults: >lua
 
     require('boomer').setup({
@@ -531,7 +536,8 @@ without a chat:
   model, effort, mode
                 Current values, as shown to the user.
   permissions   Permission preset label (Codex), such as `Read Only`, or
-                `Custom` when the session's policy matches no preset.
+                `Custom` when the session's policy matches no preset; for
+                ACP agents, the current value of their permissions setting.
   context       `{ used = n, size = n }` tokens in the context window.
   tokens        `{ total = n, input = n, output = n }`: session totals
                 (Codex).
@@ -591,6 +597,8 @@ Boomer defines no global mappings. In the chat buffer:
   <S-Tab>       (Insert, Normal, Visual) Switch to the next session mode
                 (|boomer-/mode|). With the completion menu open, it selects
                 the previous item instead.
+  CTRL-R        (Insert) Insert a register at the cursor, linewise ones
+                too, as if typed (|i_CTRL-R|).
 
 Map |:Boomer| commands with |<Cmd>|: >lua
 
@@ -632,8 +640,8 @@ Groups are defined with `default = true`; override them with
   BoomerWinbar          Winbar text. Links to |hl-WinBar|.
   BoomerWinbarTitle     The `Boomer` title in the winbar. Links to
                         |hl-Title|.
-  BoomerWinbarBusy      Busy states in the winbar. Links to
-                        `DiagnosticWarn`.
+  BoomerWinbarBusy      Busy states and the queued prompt count in the
+                        winbar. Links to `DiagnosticWarn`.
   BoomerWinbarError     `no session`, `exited` and rate limits from 90% in
                         the winbar. Links to `DiagnosticError`.
 
@@ -650,8 +658,11 @@ the command started, or nil after a warning.
                         if it is shown, else open() it. A window that is the
                         last one of its tab page shows another buffer instead
                         of closing. Returns the chat buffer once shown.
-  run({line})           Run a |:Boomer| line, such as `'/model gpt-5'` or a
-                        prompt.
+  run({line} [, {range}])
+                        Run a |:Boomer| line, such as `'/model gpt-5'` or a
+                        prompt. {range} is
+                        `{ buf = n, line1 = n, line2 = n }`, as for
+                        `:[range]Boomer` (|boomer-selection|).
   model([{value}]), effort([{value}]), mode([{value}]),
   permissions([{preset}]), resume([{id}]), new(), agent([{name}]),
   compact([{focus}]), usage(), help(), cancel(), close()

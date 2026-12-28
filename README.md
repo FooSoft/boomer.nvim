@@ -19,7 +19,7 @@ Features include:
 
 ## Configuration
 
-The plugin is configured via the optional `setup` function. Options may be provided to change the default settings shown below; they apply to the next chat.
+The plugin is configured via the optional `setup` function. Options may be provided to change the default settings shown below; they apply to the next chat, except `commands` and a `winbar` function, which take effect at once.
 
 ```lua
 require('boomer').setup({
@@ -142,7 +142,7 @@ vim.keymap.set({ 'n', 'i' }, '<C-\\>', function() require('boomer').toggle() end
 
 `require('boomer').toggle()` hides the chat's windows (the session keeps running; a window that is the last one of its tab page shows another buffer instead of closing) or opens the chat when it is hidden.
 
-Each command below can be run as `:Boomer /{command}` with command-line completion, or typed in the prompt as `/command` with <kbd>Ctrl-X</kbd> <kbd>Ctrl-O</kbd> or <kbd>Ctrl-N</kbd> completion; start the draft with `//` to send a literal `/text`. Commands that take an argument open a picker without one, and commands without an argument refuse one. A command that runs is echoed into the chat as typed, such as `/model gpt-5`, followed by its result, such as `[Setting: model = GPT-5]`; `/new`, `/resume` and `/agent` announce theirs in the new chat buffer, such as `[Session: new]` or `[Agent: copilot]`.
+Each command below can be run as `:Boomer /{command}` with command-line completion, or typed in the prompt as `/command` with <kbd>Ctrl-X</kbd> <kbd>Ctrl-O</kbd> or <kbd>Ctrl-N</kbd> completion; start the draft with `//` to send a literal `/text`. Commands that take an argument (except `/compact`) open a picker without one, and commands without an argument refuse one. A command that runs is echoed into the chat as typed, such as `/model gpt-5`, followed by its result, such as `[Setting: model = GPT-5]`; `/new`, `/resume` and `/agent` announce theirs in the new chat buffer, such as `[Session: new]` or `[Agent: copilot]`.
 
 Slash commands advertised by ACP agents (such as Copilot's `/plan`) are sent to the agent; unknown ones are not sent.
 
@@ -152,7 +152,7 @@ Opens or focuses the chat, starting an agent as set by [`agent`](#agent). If the
 
 #### `Boomer {text}`
 
-Submits `{text}` as if typed in the prompt: `:Boomer why does this leak?` sends a prompt (steered into or queued during a turn), starting the agent if needed, and `:Boomer /model` runs a command, here opening the model picker. Commands need a chat, except `/new`, `/resume` and `/agent`. A prompt shows the chat in the current tab page, but the current window stays current. A line that cannot run now only warns. A prompt with a range that returns to the draft (such as on <kbd>Ctrl-C</kbd>) brings its code block along.
+Submits `{text}` as if typed in the prompt: `:Boomer why does this leak?` sends a prompt (steered into or queued during a turn), starting the agent if needed, and `:Boomer /model` runs a command, here opening the model picker. Commands need a chat, except `/new`, `/resume` and `/agent`, which start one, and `/help`, which opens `:help boomer-commands` without one. A prompt shows the chat in the current tab page, but the current window stays current. A line that cannot run now only warns. A prompt with a range that returns to the draft (such as on <kbd>Ctrl-C</kbd>) brings its code block along.
 
 #### `[range]Boomer [text]`
 
@@ -188,7 +188,7 @@ Stops the current agent and starts another profile in the same window.
 
 #### `/compact [focus]`
 
-Summarizes the conversation to free context. Codex compacts between turns only; ACP agents use their own `/compact` command, if they have one.
+Summarizes the conversation to free context. Codex compacts between turns only and takes no focus; ACP agents use their own `/compact` command, with the focus, if they have one.
 
 #### `/usage`
 
@@ -196,7 +196,7 @@ Writes context, token and cost usage into the chat; Codex also shows its 5-hour 
 
 #### `/help`
 
-Lists the available commands, including user and agent commands.
+Lists the available commands, including user and agent commands. Without a chat, opens `:help boomer-commands`.
 
 #### `/cancel`
 
