@@ -161,7 +161,7 @@ function Acp:load_session(id, cwd, cb)
     self:open('session/load', { cwd = cwd, mcpServers = {}, sessionId = id }, cb)
 end
 
--- Saved sessions for cwd (first page only).
+-- Saved sessions for cwd, or for every directory when nil (first page only).
 function Acp:list_sessions(cwd, cb)
     if type((self.caps.sessionCapabilities or {}).list) ~= 'table' then
         cb({ message = 'this agent cannot list sessions' })
@@ -178,6 +178,7 @@ function Acp:list_sessions(cwd, cb)
                 items[#items + 1] = {
                     id = s.sessionId,
                     title = tostring(s.title or s.sessionId),
+                    cwd = type(s.cwd) == 'string' and s.cwd or nil,
                     -- ISO 8601 shortened to "YYYY-MM-DD HH:MM".
                     updated = type(s.updatedAt) == 'string' and s.updatedAt
                         :sub(1, 16)

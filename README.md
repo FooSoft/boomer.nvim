@@ -109,7 +109,7 @@ Specifies the maximum number of lines of a [file change diff](#chat) shown in th
 
 ## Agents
 
-Each agent profile names a protocol and the process that speaks it. Built-in profiles expect their executable on `$PATH`, and the agent runs in Neovim's working directory when it starts; sessions use the directory Neovim has when `/new` or `/resume` runs, so after `:cd` the running agent lists and opens sessions there. The `/agent` picker offers the installed ones; run `:checkhealth boomer` to check them.
+Each agent profile names a protocol and the process that speaks it. Built-in profiles expect their executable on `$PATH`, and the agent runs in Neovim's working directory when it starts; sessions use the directory Neovim has when `/new` or `/resume` runs, so after `:cd` the running agent lists and opens sessions there (a session from another directory, picked through `/resume`'s **All directories…**, keeps its own). The `/agent` picker offers the installed ones; run `:checkhealth boomer` to check them.
 
 | Profile    | Command                       | Agent                      |
 | -          | -                             | -                          |
@@ -176,7 +176,7 @@ Chooses what the agent may do without asking: Read Only, Default or Full Access 
 
 #### `/resume [id]`
 
-Loads a saved session for Neovim's current working directory; when this starts the agent, dismissing the picker starts a new session. The draft is kept in the new chat buffer, as with `/new` and `/agent`.
+Loads a saved session for Neovim's current working directory; the picker's last entry, **All directories…**, lists saved sessions from every directory instead (each labelled with its directory; only the first page the agent returns, as for the current directory), and a session chosen there opens in its own directory without changing Neovim's. `/resume {id}` opens a session listed by the last picker in its listed directory. When this starts the agent, dismissing the picker starts a new session. The draft is kept in the new chat buffer, as with `/new` and `/agent`.
 
 #### `/new`
 

@@ -266,7 +266,8 @@ function Codex:load_session(id, cwd, cb)
     self:open('thread/resume', { cwd = cwd, threadId = id }, cb)
 end
 
--- Saved threads for cwd (first page only, newest first).
+-- Saved threads for cwd, or for every directory when nil (first page only,
+-- newest first).
 function Codex:list_sessions(cwd, cb)
     self.rpc:request('thread/list', {
         cwd = cwd,
@@ -285,6 +286,7 @@ function Codex:list_sessions(cwd, cb)
                 items[#items + 1] = {
                     id = t.id,
                     title = tostring(title),
+                    cwd = type(t.cwd) == 'string' and t.cwd or nil,
                     updated = type(t.updatedAt) == 'number'
                             and os.date('%Y-%m-%d %H:%M', t.updatedAt)
                         or nil,

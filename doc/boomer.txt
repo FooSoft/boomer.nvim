@@ -263,11 +263,19 @@ line is not shown. Plain |:Boomer| writes no result.
 
 /resume [{id}]                                          *boomer-/resume*
         Load a saved session for Neovim's current working directory, which
-        may differ from the one the agent started in. Without a chat, this
-        starts an agent first (|boomer-start|); then dismissing the picker, or
-        having no saved sessions, starts a new session. Choosing the open
-        session keeps it and writes `[Session: {title} (current)]`. Like
-        `/new` and `/agent`, it carries the draft over to the new buffer.
+        may differ from the one the agent started in. The picker's last
+        entry, `All directories…`, lists saved sessions from every directory
+        instead, labelled with their directory (like the first list, only
+        the first page the agent returns, so busy directories can crowd out
+        others); it is offered even when the current directory has none. A
+        session chosen there opens in its own directory (the chat's `cwd`,
+        see |boomer-status|); Neovim's stays. {id} opens in the directory
+        the last listing gave it, else in Neovim's. Without a chat, this
+        starts an agent first (|boomer-start|); then dismissing a picker, or
+        finding no saved session in any directory, starts a new session.
+        Choosing the open session keeps it and writes
+        `[Session: {title} (current)]`. Like `/new` and `/agent`, it carries
+        the draft over to the new buffer.
 
 /new                                                    *boomer-/new*
         Start a new session with the same agent, in Neovim's current working
@@ -413,7 +421,8 @@ An agent profile names a protocol and the process that speaks it. The agent
 runs in Neovim's working directory (|getcwd()|) when the chat starts. Its
 sessions use the working directory Neovim has when |boomer-/new| or
 |boomer-/resume| runs: after |:cd|, the running agent lists and opens sessions
-for the new directory.
+for the new directory. A session picked from another directory (through
+`/resume`'s `All directories…`) opens in its own.
 Built-in profiles expect the executable on `$PATH`. The Codex profile: >lua
 
     codex = { protocol = 'codex', command = 'codex', args = {} },

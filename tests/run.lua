@@ -1902,17 +1902,165 @@ test('sessions', function()
     assert(api.nvim_buf_is_valid(buf) and status(buf, 'ready'))
     finish()
 
-    -- So is an empty list.
+    -- So is an empty list, but the picker still offers every directory.
     local none = load('codex-sessions-error')
     none.steps[7].message.error = nil
     none.steps[7].message.result = { data = {}, nextCursor = vim.NIL }
-    buf = open({ version = 1, profile = 'codex-v2', steps = steps(basic, 1, 7, none, 6, 7) })
+    local none_all = steps(none, 6, 7)
+    none_all[1].message.params.cwd = nil
+    buf = open({
+        version = 1,
+        profile = 'codex-v2',
+        steps = vim.list_extend(steps(basic, 1, 7, none, 6, 7), none_all),
+    })
     ready(buf)
+    local prompts = {}
+    vim.ui.select = function(items, opts, cb)
+        prompts[#prompts + 1] = opts.prompt
+        labels = vim.tbl_map(opts.format_item, items)
+        cb(items[1])
+    end
     boomer.resume()
     await(function()
-        return warned(buf, 'No saved sessions for ' .. cwd)
+        return warned(buf, 'No saved sessions')
     end, 'empty list')
-    assert(status(buf, 'ready'))
+    assert(vim.deep_equal(labels, { 'All directories…' }), vim.inspect(labels))
+    assert(prompts[1] == 'Boomer sessions (codex | ' .. cwd .. ', none saved):', prompts[1])
+    assert(#prompts == 1 and status(buf, 'ready'))
+    finish()
+end)
+
+test('sessions in other directories', function()
+    -- No chat open: list every directory from the picker and load a session
+    -- in its own directory; Neovim's stays.
+    local list = load('codex-sessions')
+    local all = steps(list, 6, 7)
+    all[1].message.params.cwd = nil
+    local data = all[2].message.result.data
+    data[1].id, data[1].cwd, data[1].name = 's1', '/other', 'Elsewhere 1'
+    data[2].id, data[2].cwd, data[2].name = 's3', '/else', 'Elsewhere 3'
+    local resume = steps(load('codex-resume-paginated'), 6, 11)
+    resume[1].message.params.cwd = '/other'
+    local refused = steps(load('codex-resume-error'), 6, 7)
+    refused[1].message.params = { cwd = '/else', threadId = 's3' }
+    local scenario = { version = 1, profile = 'codex-v2', steps = steps(list, 1, 7) }
+    for _, part in ipairs({ all, resume, refused }) do
+        vim.list_extend(scenario.steps, part)
+    end
+    play(scenario, 'codex')
+    local shown = {}
+    vim.ui.select = function(items, opts, cb)
+        local labels = vim.tbl_map(opts.format_item, items)
+        shown[#shown + 1] = { prompt = opts.prompt, labels = labels }
+        cb(items[#shown == 1 and #items or 1])
+    end
+    boomer.resume()
+    local buf = api.nvim_get_current_buf()
+    ready(buf)
+    assert(#shown == 2, vim.inspect(shown))
+    assert(shown[1].labels[3] == 'All directories…', vim.inspect(shown[1]))
+    assert(shown[2].prompt == 'Boomer sessions (codex | all directories):', shown[2].prompt)
+    local when = os.date('%Y-%m-%d %H:%M', 1794736802)
+    assert(shown[2].labels[1] == 'Elsewhere 1 | ' .. when .. ' | /other', shown[2].labels[1])
+    assert(#shown[2].labels == 2, 'the all-directories picker offers itself')
+    assert(state(buf).cwd == '/other' and state(buf).session == 's1', vim.inspect(state(buf)))
+    assert(has(buf, '[Session: Elsewhere 1]'), text(buf))
+    assert(require('boomer.config').cwd() == cwd, 'Neovim changed directory')
+
+    -- /resume {id} uses the directory the last listing gave that session.
+    boomer.resume('s3')
+    await(function()
+        return status(api.nvim_get_current_buf(), 'no session')
+    end, 'load in listed directory')
+    assert(has(api.nvim_get_current_buf(), 'Error: session load refused'))
+    finish()
+
+    -- ACP: an unfiltered session/list sends empty params; dismissing the
+    -- second picker leaves the chat as it was.
+    local acp = load('acp-sessions')
+    local acp_all = steps(acp, 3, 4)
+    acp_all[1].message.params = vim.empty_dict()
+    acp_all[2].message.result.sessions = { { sessionId = 's1', cwd = '/other' } }
+    local refuse = steps(load('acp-resume-replay'), 3, 3)
+    refuse[1].message.params.cwd = '/other'
+    refuse[2] = {
+        op = 'send_response',
+        message = { id = { ref = 'load' }, error = { code = -32000, message = 'refused' } },
+    }
+    refuse[1].message.id = { capture = 'load' }
+    scenario = {
+        version = 1,
+        profile = 'acp-v1',
+        steps = steps(acp, 1, 2, load('acp-basic'), 3, 4, acp, 3, 4),
+    }
+    scenario.steps[4].message.result.sessionId = 's0'
+    for _, part in ipairs({ acp_all, refuse }) do
+        vim.list_extend(scenario.steps, part)
+    end
+    buf = open(scenario, 'copilot')
+    ready(buf)
+    shown = {}
+    vim.ui.select = function(items, opts, cb)
+        shown[#shown + 1] = vim.tbl_map(opts.format_item, items)
+        cb(#shown == 1 and items[#items] or nil)
+    end
+    assert(boomer.resume())
+    await(function()
+        return #shown == 2
+    end, 'all directories')
+    assert(shown[2][1] == 's1 | /other', vim.inspect(shown[2]))
+    assert(status(buf, 'ready') and api.nvim_buf_is_valid(buf))
+    assert(boomer.resume('s1'))
+    await(function()
+        return has(api.nvim_get_current_buf(), 'Error: refused')
+    end, 'acp load in listed directory')
+    finish()
+
+    -- A listing answered after a newer /resume has shown its picker is
+    -- dropped: no warning and no picker of its own.
+    local basic = load('codex-basic')
+    local function listing(name, all, reply)
+        local s = steps(list, 6, 7)
+        s[1].message.id = { capture = name }
+        if all then
+            s[1].message.params.cwd = nil
+        end
+        s[2].message.id = { ref = name }
+        if reply then
+            s[2].message.result, s[2].message.error = nil, reply
+        end
+        return s
+    end
+    local refused_all = listing('all', true, { code = -32000, message = 'stale listing' })
+    local second, third = listing('second'), listing('third')
+    scenario = { version = 1, profile = 'codex-v2', steps = steps(basic, 1, 7, list, 6, 7) }
+    local order = { refused_all[1], second[1], second[2], refused_all[2], third[1], third[2] }
+    for _, s in ipairs(order) do
+        table.insert(scenario.steps, s)
+    end
+    buf = open(scenario)
+    ready(buf)
+    shown = {}
+    vim.ui.select = function(items, opts, cb)
+        shown[#shown + 1] = vim.tbl_map(opts.format_item, items)
+        if #shown == 1 then
+            cb(items[#items])
+        end
+    end
+    boomer.resume()
+    await(function()
+        return #shown == 1
+    end, 'first picker')
+    boomer.resume()
+    await(function()
+        return #shown == 2
+    end, 'second picker')
+    boomer.resume()
+    await(function()
+        return #shown == 3
+    end, 'third picker')
+    assert(not warned(buf, 'stale listing'), text(buf))
+    assert(#shown == 3 and shown[3][1]:find('Saved chat 2', 1, true), vim.inspect(shown))
     finish()
 end)
 

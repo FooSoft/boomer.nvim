@@ -65,7 +65,7 @@
 ---@field close fun(self, force: boolean?)
 ---@field new_session fun(self, cwd: string, cb: fun(err: table?))
 ---@field load_session fun(self, id: string, cwd: string, cb: fun(err: table?))
----@field list_sessions fun(self, cwd: string, cb: fun(err: table?, items: { id: string, title: string, updated: string? }[]?))
+---@field list_sessions fun(self, cwd: string?, cb: fun(err: table?, items: { id: string, title: string, updated: string?, cwd: string? }[]?)) All directories when cwd is nil.
 ---@field prompt fun(self, text: string, cb: fun(err: table?, status: string?))
 ---@field steer? fun(self, text: string, cb: fun(err: table?, joined: boolean?)): boolean Add text to the running turn; false if the agent cannot (cb never runs). `joined` is false if no turn could take it, leaving it to be sent as a prompt; an error with `remote` set is the agent's answer, so it did not take the text.
 ---@field cancel fun(self, cb: fun(err: table)?)
@@ -1242,10 +1242,27 @@ local function already(c, line, what)
     c.view:write('[' .. what .. ' (current)]')
 end
 
--- Pick a saved session for Neovim's current working directory. fresh: the
--- chat has no session yet, so dismissing the picker starts a new one. A
--- picker that closes silently leaves it without one; /new and /resume still
--- work.
+-- The directory of session `id` in chat `c`'s last listing, if it is there.
+local function listed_cwd(c, id)
+    for _, s in ipairs(c and c.sessions or {}) do
+        if s.id == id then
+            return s.cwd
+        end
+    end
+end
+
+-- The last item of the /resume picker: list the sessions of every directory.
+local all_dirs = {}
+
+-- A session's directory for its label, shortened with ~.
+local function dir_label(dir)
+    return vim.fn.fnamemodify(vim.fs.normalize(dir), ':~')
+end
+
+-- Pick a saved session for Neovim's current working directory, or, through
+-- its last item, for any directory. fresh: the chat has no session yet, so
+-- dismissing the picker starts a new session. A picker that closes silently
+-- leaves it without one; /new and /resume still work.
 local function choose(c, fresh)
     -- Read once: listing and loading agree even after a :cd meanwhile. A fresh
     -- chat uses the directory its command ran in, before the agent started.
@@ -1258,45 +1275,72 @@ local function choose(c, fresh)
             load(c, nil, cwd)
         end
     end
-    local view = c.view
-    c.client:list_sessions(cwd, function(err, items)
-        if c.dead or not current(c, view) then
-            return
-        elseif err then
-            return dismiss(err.message)
-        elseif #items == 0 then
-            return dismiss('No saved sessions for ' .. cwd)
-        end
-        c.sessions = items
-        if fresh then
-            c.loading = false
-            set_state(c, 'no session')
-            restore(c)
-        end
-        pick(c, items, {
-            prompt = 'Boomer sessions (' .. c.opts.name .. ' | ' .. cwd .. '):',
-            format_item = function(item)
-                return (one_line(item.title) or item.id)
-                    .. (item.updated and (' | ' .. item.updated) or '')
-                    .. (item.id == c.session and ' [current]' or '')
-            end,
-        }, function(item, e)
-            if not item then
-                return dismiss(e)
-            elseif fresh then
-                load(c, item.id, cwd)
-            elseif item.id == c.session then
-                already(c, command_line('resume', item.id), 'Session: ' .. session_name(c))
-            elseif check(c, 'switch') then
-                switch(c, item.id, cwd)
+    local view, shown = c.view, false
+    -- filter: the directory to list, or nil for all of them. Each listing
+    -- takes a picker generation, so a newer picker, listing or session drops
+    -- its answer.
+    local function list(filter)
+        c.picks = (c.picks or 0) + 1
+        local token = c.picks
+        c.client:list_sessions(filter, function(err, items)
+            if c.dead or not current(c, view) or c.picks ~= token then
+                return
+            elseif err then
+                return dismiss(err.message)
+            elseif #items == 0 and not filter then
+                return dismiss('No saved sessions')
             end
+            c.sessions = items
+            if fresh and not shown then
+                c.loading = false
+                set_state(c, 'no session')
+                restore(c)
+            end
+            shown = true
+            local choices = items
+            if filter then
+                choices = vim.list_extend({}, items)
+                choices[#choices + 1] = all_dirs
+            end
+            pick(c, choices, {
+                prompt = ('Boomer sessions (%s | %s%s):'):format(
+                    c.opts.name,
+                    filter or 'all directories',
+                    #items == 0 and ', none saved' or ''
+                ),
+                format_item = function(item)
+                    if item == all_dirs then
+                        return 'All directories…'
+                    end
+                    return (one_line(item.title) or item.id)
+                        .. (item.updated and (' | ' .. item.updated) or '')
+                        .. (not filter and item.cwd and (' | ' .. dir_label(item.cwd)) or '')
+                        .. (item.id == c.session and ' [current]' or '')
+                end,
+            }, function(item, e)
+                if not item then
+                    return dismiss(e)
+                elseif item == all_dirs then
+                    return list(nil)
+                end
+                local dir = filter or item.cwd or cwd
+                if fresh then
+                    load(c, item.id, dir)
+                elseif item.id == c.session then
+                    already(c, command_line('resume', item.id), 'Session: ' .. session_name(c))
+                elseif check(c, 'switch') then
+                    switch(c, item.id, dir)
+                end
+            end)
         end)
-    end)
+    end
+    list(cwd)
 end
 
 -- Start a chat. o.agent: profile name; o.pick: choose a saved session; o.id:
--- load that session; o.wins: windows to show it in; o.draft: initial draft;
--- o.announce: confirm it once ready (see load()).
+-- load that session, in directory o.cwd (default: Neovim's); o.wins: windows
+-- to show it in; o.draft: initial draft; o.announce: confirm it once ready
+-- (see load()).
 local function start(o)
     local profile, perr = config.resolve(o.agent)
     if not profile then
@@ -1364,7 +1408,7 @@ local function start(o)
         elseif o.pick then
             choose(c, true)
         else
-            load(c, o.id)
+            load(c, o.id, o.cwd)
         end
     end)
     c.client = client
@@ -1648,16 +1692,19 @@ function M.resume(id)
     if not check(c, 'switch') then
         return
     elseif not c or c.dead then
-        local ok, picking = revive({ pick = not id, id = id, announce = 'session' }, function()
-            M.resume(id)
-        end)
+        local ok, picking = revive(
+            { pick = not id, id = id, cwd = listed_cwd(c, id), announce = 'session' },
+            function()
+                M.resume(id)
+            end
+        )
         return ok or picking
     elseif not id then
         choose(c, false)
     elseif id == c.session then
         already(c, command_line('resume', id), 'Session: ' .. session_name(c))
     else
-        switch(c, id, config.cwd())
+        switch(c, id, listed_cwd(c, id) or config.cwd())
     end
     return true
 end
