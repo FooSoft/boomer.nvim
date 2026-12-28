@@ -116,18 +116,19 @@ function M.fence(lines)
     return ('`'):rep(ticks + 1)
 end
 
--- Compact token counts: 950, 12.3k, 1.2M.
+-- Compact token counts: 950, 12.3k, 1.2M. Thresholds are taken after
+-- rounding, so 999,999 is 1.0M rather than 1000.0k.
 ---@param n any
 ---@return string
 function M.tokens(n)
     if type(n) ~= 'number' then
         return '?'
-    elseif n >= 1e6 then
+    elseif n >= 999950 then
         return ('%.1fM'):format(n / 1e6)
-    elseif n >= 1e3 then
+    elseif n >= 999.5 then
         return ('%.1fk'):format(n / 1e3)
     end
-    return tostring(math.floor(n))
+    return tostring(math.floor(n + 0.5))
 end
 
 -- Rounded share of the context window in use, or nil if the size is unknown.

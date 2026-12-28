@@ -178,8 +178,12 @@ function View.new(opts)
     return self
 end
 
--- Options of the current window, local to the chat buffer.
+-- Options of the current window, local to the chat buffer: other buffers
+-- shown in the window later, and windows split from it, keep their own.
 function View:set_window_options()
+    vim.wo[0][0].wrap = true
+    vim.wo[0][0].number = false
+    vim.wo[0][0].relativenumber = false
     vim.wo[0][0].conceallevel = 0
     if self.signs then
         -- The sign column shows a sign only on the first screen row of a
@@ -845,9 +849,6 @@ function View:open(here)
         api.nvim_set_current_win(win)
     else
         open_win(self.buf, self.window)
-        vim.wo.wrap = true
-        vim.wo.number = false
-        vim.wo.relativenumber = false
         local row, col = self:row()
         api.nvim_win_set_cursor(0, { row + 1, col })
     end

@@ -192,6 +192,7 @@ function Codex:open(method, params, cb)
                     sortDirection = 'asc',
                 }, function(e, res)
                     if e then
+                        self.session = nil
                         cb(e)
                         return
                     end
@@ -586,6 +587,7 @@ function Codex:notification(method, p)
         local s = type(p.threadSettings) == 'table' and p.threadSettings or {}
         self.current_model, self.current_effort = s.model, s.effort
         self.current_mode = mode_kind(s.collaborationMode)
+        self.current_permissions = current_preset(s.approvalPolicy, s.sandboxPolicy)
         self:report()
     elseif method == 'thread/name/updated' then
         self.title = p.threadName
@@ -658,9 +660,29 @@ local function approval(method, p)
     if not commands and method ~= 'item/fileChange/requestApproval' then
         return nil
     end
-    -- Servers that do not list the decisions accept these.
-    local decisions = type(p.availableDecisions) == 'table' and p.availableDecisions
-        or { 'accept', 'acceptForSession', 'decline', 'cancel' }
+    local network = p.networkApprovalContext
+    if type(network) == 'table' and network.host ~= nil then
+        details[#details + 1] = 'network: ' .. tostring(network.protocol) .. ' ' .. network.host
+    end
+    -- Servers that do not list the decisions (without the experimental API)
+    -- accept these, and the amendments they propose.
+    local decisions = p.availableDecisions
+    if type(decisions) ~= 'table' then
+        decisions = { 'accept', 'acceptForSession' }
+        local prefix = p.proposedExecpolicyAmendment
+        if type(prefix) == 'table' and #prefix > 0 then
+            decisions[#decisions + 1] =
+                { acceptWithExecpolicyAmendment = { execpolicy_amendment = prefix } }
+        end
+        local amendments = p.proposedNetworkPolicyAmendments
+        for _, a in ipairs(type(amendments) == 'table' and amendments or {}) do
+            if type(a) == 'table' and a.action == 'allow' then
+                decisions[#decisions + 1] =
+                    { applyNetworkPolicyAmendment = { network_policy_amendment = a } }
+            end
+        end
+        vim.list_extend(decisions, { 'decline', 'cancel' })
+    end
     local choices = {}
     for _, d in ipairs(decisions) do
         if d ~= 'decline' then
@@ -670,8 +692,12 @@ local function approval(method, p)
             }
         end
     end
+    local title = 'Apply file changes'
+    if commands then
+        title = p.kind == 'writeStdin' and 'Write to terminal' or 'Run command'
+    end
     return {
-        title = commands and 'Run command' or 'Apply file changes',
+        title = title,
         details = details,
         choices = choices,
         deny = { decision = 'decline' },

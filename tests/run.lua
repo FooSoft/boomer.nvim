@@ -444,6 +444,9 @@ test('status rendering', function()
     assert(st.text(limited) == 'codex | 5h 92% | wk 10%', st.text(limited))
     assert(st.winbar(limited):find('%#BoomerWinbarError#5h 92%%', 1, true), st.winbar(limited))
     assert(require('boomer.util').tokens(1234567) == '1.2M')
+    -- Rounding up crosses into the next unit.
+    assert(require('boomer.util').tokens(999999) == '1.0M')
+    assert(require('boomer.util').tokens(999.7) == '1.0k')
 
     -- An effort without a model, a mode, and a '%' in a value (escaped).
     assert(
@@ -964,6 +967,8 @@ test('window layout', function()
     -- Default: right split of half the editor, editor-wide even beside other splits.
     vim.cmd('silent! only')
     vim.cmd('split')
+    local number, wrap = vim.o.number, vim.o.wrap
+    vim.o.number, vim.o.wrap = true, false
     local view = new_view()
     view:open()
     local win = api.nvim_get_current_win()
@@ -971,6 +976,16 @@ test('window layout', function()
     assert(layout[1] == 'row' and layout[2][2][2] == win, vim.inspect(layout))
     assert(api.nvim_win_get_width(win) == 60, api.nvim_win_get_width(win))
     assert(vim.wo[win].wrap and not vim.wo[win].number)
+    -- Other buffers in the chat's window, and splits from it, keep the
+    -- user's options.
+    vim.cmd('new')
+    assert(vim.wo.number and not vim.wo.wrap, 'split from the chat window')
+    vim.cmd('close')
+    vim.cmd('enew')
+    assert(vim.wo.number and not vim.wo.wrap, 'other buffer in the chat window')
+    api.nvim_win_set_buf(win, view.buf)
+    assert(vim.wo[win].wrap and not vim.wo[win].number)
+    vim.o.number, vim.o.wrap = number, wrap
     done(view)
 
     view, win = show({ position = 'left', width = 30 })
@@ -1306,7 +1321,7 @@ test('settings', function()
     -- ACP: grouped choices keep their group in the label.
     scenario = load('acp-config')
     local options = scenario.steps[4].message.result.configOptions
-    options[1].options = { { name = 'Family', options = options[1].options } }
+    options[1].options = { { group = 'family', name = 'Family', options = options[1].options } }
     buf = open(scenario, 'copilot')
     ready(buf)
     vim.ui.select = pick('Family / Two')
@@ -1426,6 +1441,37 @@ test('permissions', function()
     local buf = open(scenario)
     send(buf)
     turn(buf)
+    finish()
+
+    -- Without availableDecisions, the proposed amendments are offered: the
+    -- execpolicy one and network allow rules (not deny rules).
+    scenario = load('codex-permission-accept')
+    local params = scenario.steps[10].message.params
+    params.command = vim.NIL
+    params.kind = 'writeStdin'
+    params.networkApprovalContext = { host = 'example.com', protocol = 'https' }
+    params.proposedExecpolicyAmendment = { 'curl' }
+    local allow = { action = 'allow', host = 'example.com' }
+    params.proposedNetworkPolicyAmendments = { { action = 'deny', host = 'x.org' }, allow }
+    decision = { applyNetworkPolicyAmendment = { network_policy_amendment = allow } }
+    scenario.steps[11].message.result.decision = decision
+    local labels
+    vim.ui.select = function(items, opts, cb)
+        labels = vim.tbl_map(opts.format_item, items)
+        pick('example.com')(items, opts, cb)
+    end
+    buf = open(scenario)
+    send(buf)
+    turn(buf)
+    assert(
+        has(buf, 'Permission: Write to terminal\ncwd: ' .. cwd .. '\nnetwork: https example.com'),
+        text(buf)
+    )
+    local policy = vim.tbl_filter(function(l)
+        return l:find('^Policy change:') ~= nil
+    end, labels)
+    assert(#policy == 2 and policy[1]:find('curl', 1, true), vim.inspect(labels))
+    assert(not policy[2]:find('x.org', 1, true), vim.inspect(labels))
     finish()
 end)
 
@@ -1620,7 +1666,10 @@ test('cancel', function()
     table.insert(
         scenario.steps,
         14,
-        { op = 'send_response', message = { id = { ref = 'interrupt' }, result = {} } }
+        {
+            op = 'send_response',
+            message = { id = { ref = 'interrupt' }, result = vim.empty_dict() },
+        }
     )
     buf = open(scenario)
     send(buf)
@@ -2429,6 +2478,26 @@ test('codex permissions', function()
     ready(buf)
     assert(boomer.status().permissions == 'Read Only', boomer.status().permissions)
     finish()
+
+    -- A settings update changes the thread's policies, too.
+    scenario = { version = 1, profile = 'codex-v2', steps = steps(base, 1, 7) }
+    table.insert(
+        scenario.steps,
+        notify('thread/settings/updated', {
+            threadId = 's1',
+            threadSettings = {
+                model = 'm1',
+                approvalPolicy = 'on-request',
+                sandboxPolicy = { type = 'readOnly' },
+                collaborationMode = { mode = 'default' },
+            },
+        })
+    )
+    buf = open(scenario)
+    await(function()
+        return boomer.status().permissions == 'Read Only'
+    end, 'permissions update')
+    finish()
 end)
 
 test('codex modes', function()
@@ -3080,7 +3149,11 @@ test('steering', function()
                 update = {
                     sessionUpdate = 'available_commands_update',
                     availableCommands = {
-                        { name = 'permissions', input = { hint = '[default|allow-all]' } },
+                        {
+                            name = 'permissions',
+                            description = 'Set permissions',
+                            input = { hint = '[default|allow-all]' },
+                        },
                     },
                 },
             })
@@ -3373,7 +3446,11 @@ test('commands during a turn', function()
             update = {
                 sessionUpdate = 'available_commands_update',
                 availableCommands = {
-                    { name = 'permissions', input = { hint = '[default|allow-all]' } },
+                    {
+                        name = 'permissions',
+                        description = 'Set permissions',
+                        input = { hint = '[default|allow-all]' },
+                    },
                 },
             },
         }),
@@ -3712,6 +3789,27 @@ test('codex protocol edges', function()
     assert(has(buf, 'Error: model list: offline'), text(buf))
     assert(has(buf, 'Error: default model: m2 is not offered by this agent'), text(buf))
     finish()
+
+    -- A resumed thread whose history cannot be read is not the session:
+    -- its updates are not shown.
+    local paged = load('codex-resume-paginated')
+    scenario = { version = 1, profile = 'codex-v2', steps = steps(paged, 1, 8) }
+    vim.list_extend(scenario.steps, {
+        reject('history unavailable', 'history1'),
+        notify('item/agentMessage/delta', { threadId = 's1', itemId = 'z', delta = 'LEAKED' }),
+        notify('account/rateLimits/updated', {
+            rateLimits = { limitId = 'codex', primary = { usedPercent = 5 } },
+        }),
+    })
+    play(scenario)
+    assert(boomer.resume('s1'))
+    buf = boomer.status().buf
+    await(function()
+        return state(buf).limits ~= nil
+    end, 'updates after the failed history')
+    assert(status(buf, 'no session') and has(buf, 'Error: history unavailable'), text(buf))
+    assert(not has(buf, 'LEAKED'), text(buf))
+    finish()
 end)
 
 test('acp protocol edges', function()
@@ -3755,10 +3853,14 @@ test('acp protocol edges', function()
         respond(vim.empty_dict()),
         expect(
             'session/set_config_option',
-            { sessionId = 's1', configId = 'verbose', value = true }
+            { sessionId = 's1', configId = 'verbose', type = 'boolean', value = true }
         ),
         reject('locked'),
-        request('p0', 'session/request_permission', { sessionId = 's1', options = {} }),
+        request('p0', 'session/request_permission', {
+            sessionId = 's1',
+            toolCall = { toolCallId = 'x' },
+            options = {},
+        }),
         response('p0', { outcome = { outcome = 'cancelled' } }),
         request('f1', 'fs/read_text_file', { sessionId = 's1', path = '/etc/hosts' }),
         response('f1', nil, { code = -32601, message = 'Method not supported: fs/read_text_file' }),
@@ -3994,6 +4096,7 @@ test('questions', function()
         '[x] B',
         'Done',
         'Skip',
+        'Allow',
     }, { typed(''), typed('x'), typed('9'), typed('3'), typed('inf'), typed('') })
     buf = open(
         acp({
@@ -4006,6 +4109,9 @@ test('questions', function()
                 action = 'accept',
                 content = { count = 3, color = 'blue', tags = { 'a' } },
             }),
+            -- `type` and `properties` default to "object" and {}: no fields.
+            elicit('e3', { description = 'Go on?' }),
+            response('e3', { action = 'accept' }),
         }),
         'copilot'
     )

@@ -383,7 +383,12 @@ end
 -- With `other`, fields with string choices also take a typed answer.
 local function form_question(p, other)
     local message = type(p.message) == 'string' and p.message or 'Question'
-    local fields, err = util.form(message, p.requestedSchema)
+    local schema = p.requestedSchema
+    if type(schema) == 'table' then
+        -- ACP's ElicitationSchema defaults `type` to "object" and `properties` to {}.
+        schema = vim.tbl_extend('keep', schema, { type = 'object', properties = {} })
+    end
+    local fields, err = util.form(message, schema)
     if not fields then
         return nil, err
     end
@@ -579,9 +584,15 @@ function Acp:configure(id, value, cb)
             return
         end
     end
+    -- A boolean value is tagged with its type; a value ID is the untagged default.
     self.rpc:request(
         'session/set_config_option',
-        { sessionId = self.session, configId = id, value = value },
+        {
+            sessionId = self.session,
+            configId = id,
+            type = type(value) == 'boolean' and 'boolean' or nil,
+            value = value,
+        },
         function(err, r)
             if not err and r.configOptions and self.session == session then
                 self.options = r.configOptions
