@@ -93,6 +93,15 @@ keep guards and callbacks expanded across lines rather than one-liners).
   (Vim help, `*boomer-...*` tags); update both when commands, options or
   status fields change.
 
+## Demo
+
+`img/boomer.gif` in the README is rendered from `demo/boomer.cast`, which
+`make demo` records: `demo/record.py` types into Neovim in a pseudo-terminal
+against the fake agent, with a scenario it builds itself. It needs Python's
+`pyte`, and on first run downloads and compiles the C++ tree-sitter parser
+into the ignored `demo/.runtime`. When a change alters what the demo shows,
+re-record it and render the GIF (e.g. `agg demo/boomer.cast img/boomer.gif`).
+
 ## Tests
 
 - **Fix failing tests whatever the task**: `make test` must pass before work

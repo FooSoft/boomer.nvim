@@ -1,5 +1,5 @@
 NVIM_BIN ?= nvim
-.PHONY: test test-real
+.PHONY: test test-real demo
 
 # GNU timeout guards against hangs; Windows' own `timeout` only pauses.
 ifeq ($(OS),Windows_NT)
@@ -15,3 +15,7 @@ test:
 # Opt-in: BACKEND=codex|copilot, REAL_ARGS=--allow-inference consumes quota.
 test-real:
 	$(call TIMEOUT,180) $(NVIM_BIN) --clean --headless -l tests/real.lua $(BACKEND) $(REAL_ARGS)
+
+# Re-record demo/boomer.cast against the fake agent (needs Python's pyte).
+demo:
+	NVIM_BIN=$(NVIM_BIN) python3 demo/record.py
