@@ -16,6 +16,9 @@ test:
 test-real:
 	$(call TIMEOUT,180) $(NVIM_BIN) --clean --headless -l tests/real.lua $(BACKEND) $(REAL_ARGS)
 
-# Re-record demo/boomer.cast against the fake agent (needs Python's pyte).
+# Re-record demo/boomer.cast against the fake agent (needs Python's pyte) and
+# render the README's GIF from it with agg (https://github.com/asciinema/agg).
+AGG ?= agg
 demo:
 	NVIM_BIN=$(NVIM_BIN) python3 demo/record.py
+	$(AGG) demo/boomer.cast img/boomer.gif

@@ -22,4 +22,6 @@ vim.api.nvim_create_autocmd('FileType', {
 require('boomer').setup({
     agent = 'copilot',
     agents = { copilot = { command = root .. '/tests/support/fake' } },
+    -- Below the 11-line example in record.py's 36-row terminal.
+    window = { position = 'bottom', height = 23 },
 })

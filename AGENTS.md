@@ -95,12 +95,14 @@ keep guards and callbacks expanded across lines rather than one-liners).
 
 ## Demo
 
-`img/boomer.gif` in the README is rendered from `demo/boomer.cast`, which
-`make demo` records: `demo/record.py` types into Neovim in a pseudo-terminal
-against the fake agent, with a scenario it builds itself. It needs Python's
-`pyte`, and on first run downloads and compiles the C++ tree-sitter parser
-into the ignored `demo/.runtime`. When a change alters what the demo shows,
-re-record it and render the GIF (e.g. `agg demo/boomer.cast img/boomer.gif`).
+`img/boomer.gif` in the README is rendered from `demo/boomer.cast`. `make demo`
+updates both: `demo/record.py` types into Neovim in a pseudo-terminal against
+the fake agent, with a scenario it builds itself, then `agg` (`AGG=/path/to/agg`)
+renders the GIF with its defaults. It needs Python's `pyte`, and on first run
+downloads and compiles the C++ tree-sitter parser into the ignored
+`demo/.runtime`. Keep the terminal 80 columns wide so the GIF (about 790px)
+is not scaled down in GitHub's README column. When a change alters what the
+demo shows, re-run `make demo` and commit the cast and the GIF.
 
 ## Tests
 

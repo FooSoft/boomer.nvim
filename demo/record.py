@@ -36,7 +36,9 @@ import urllib.request
 
 import pyte
 
-COLS, ROWS = 120, 32
+# 80 columns render (agg, font size 16) about 790px wide, which fits GitHub's
+# README column without scaling.
+COLS, ROWS = 80, 36
 DEMO = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(DEMO, 'expand.cpp')
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(DEMO, 'boomer.cast')
@@ -450,7 +452,7 @@ def main():
     time.sleep(1.2)
 
     # 2. Into the chat: complete /model's argument.
-    r.keys('\x17l', 0.3)
+    r.keys('\x17j', 0.3)
     r.keys('GA', 0.3)
     r.type('/model ')
     time.sleep(0.3)
